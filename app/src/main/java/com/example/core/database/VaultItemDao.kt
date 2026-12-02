@@ -8,10 +8,13 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface VaultItemDao {
-    @Query("SELECT * FROM vault_items ORDER BY is_favorite DESC, updated_at DESC")
+    @Query("SELECT * FROM vault_items WHERE deleted_at IS NULL ORDER BY is_favorite DESC, updated_at DESC")
     fun observeAll(): Flow<List<VaultItemEntity>>
 
-    @Query("SELECT * FROM vault_items ORDER BY is_favorite DESC, updated_at DESC")
+    @Query("SELECT * FROM vault_items WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC")
+    fun observeDeleted(): Flow<List<VaultItemEntity>>
+
+    @Query("SELECT * FROM vault_items WHERE deleted_at IS NULL ORDER BY is_favorite DESC, updated_at DESC")
     suspend fun getAllOnce(): List<VaultItemEntity>
 
     @Query("SELECT * FROM vault_items WHERE id = :id LIMIT 1")
@@ -28,6 +31,15 @@ interface VaultItemDao {
 
     @Query("UPDATE vault_items SET is_favorite = :isFavorite, updated_at = :updatedAt WHERE id = :id")
     suspend fun updateFavorite(id: String, isFavorite: Boolean, updatedAt: Long)
+
+    @Query("UPDATE vault_items SET deleted_at = :deletedAt WHERE id = :id")
+    suspend fun softDeleteById(id: String, deletedAt: Long)
+
+    @Query("UPDATE vault_items SET deleted_at = NULL, updated_at = :updatedAt WHERE id = :id")
+    suspend fun restoreById(id: String, updatedAt: Long)
+
+    @Query("DELETE FROM vault_items WHERE deleted_at IS NOT NULL")
+    suspend fun emptyTrash()
 
     @Query("DELETE FROM vault_items WHERE id = :id")
     suspend fun deleteById(id: String)

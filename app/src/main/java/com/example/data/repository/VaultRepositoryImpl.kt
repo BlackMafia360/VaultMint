@@ -228,6 +228,31 @@ class VaultRepositoryImpl(
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override fun observeTrashSummaries(): Flow<List<VaultItemSummary>> {
+        return sessionManager.lockState.flatMapLatest { state ->
+            val db = activeDatabase
+            if (state != VaultLockState.UNLOCKED || db == null) {
+                flowOf(emptyList())
+            } else {
+                db.vaultItemDao().observeDeleted().map { entities ->
+                    entities.map { entity ->
+                        VaultItemSummary(
+                            id = entity.id,
+                            category = VaultCategory.valueOf(entity.category),
+                            title = entity.title,
+                            subtitle = entity.subtitleIndex,
+                            isFavorite = entity.isFavorite,
+                            createdAt = entity.createdAt,
+                            updatedAt = entity.updatedAt,
+                            deletedAt = entity.deletedAt
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     override suspend fun getDecryptedItem(id: String): DecryptedVaultItem? = withContext(Dispatchers.IO) {
         val db = activeDatabase ?: return@withContext null
         val entity = db.vaultItemDao().getById(id) ?: return@withContext null
@@ -265,8 +290,23 @@ class VaultRepositoryImpl(
     }
 
     override suspend fun deleteItem(id: String) = withContext(Dispatchers.IO) {
-        val db = activeDatabase ?: return@withContext
+        val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
+        db.vaultItemDao().softDeleteById(id, System.currentTimeMillis())
+    }
+
+    override suspend fun restoreItem(id: String) = withContext(Dispatchers.IO) {
+        val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
+        db.vaultItemDao().restoreById(id, System.currentTimeMillis())
+    }
+
+    override suspend fun permanentlyDeleteItem(id: String) = withContext(Dispatchers.IO) {
+        val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
         db.vaultItemDao().deleteById(id)
+    }
+
+    override suspend fun emptyTrash() = withContext(Dispatchers.IO) {
+        val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
+        db.vaultItemDao().emptyTrash()
     }
 
     override suspend fun replaceAllItems(items: List<DecryptedVaultItem>) = withContext(Dispatchers.IO) {

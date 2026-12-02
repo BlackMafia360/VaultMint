@@ -52,7 +52,7 @@ data class ParsedBackupPreview(
 object BackupPackageManager {
 
     private val json = Json {
-        ignoreUnknownKeys = false
+        ignoreUnknownKeys = true
         encodeDefaults = true
     }
 

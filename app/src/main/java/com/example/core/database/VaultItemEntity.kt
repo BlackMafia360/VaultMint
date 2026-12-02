@@ -14,7 +14,8 @@ data class VaultItemEntity(
     @ColumnInfo(name = "encrypted_payload", typeAffinity = ColumnInfo.BLOB) val encryptedPayload: ByteArray,
     @ColumnInfo(name = "payload_nonce", typeAffinity = ColumnInfo.BLOB) val payloadNonce: ByteArray,
     @ColumnInfo(name = "created_at") val createdAt: Long,
-    @ColumnInfo(name = "updated_at") val updatedAt: Long
+    @ColumnInfo(name = "updated_at") val updatedAt: Long,
+    @ColumnInfo(name = "deleted_at") val deletedAt: Long? = null
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -27,7 +28,8 @@ data class VaultItemEntity(
             encryptedPayload.contentEquals(other.encryptedPayload) &&
             payloadNonce.contentEquals(other.payloadNonce) &&
             createdAt == other.createdAt &&
-            updatedAt == other.updatedAt
+            updatedAt == other.updatedAt &&
+            deletedAt == other.deletedAt
     }
 
     override fun hashCode(): Int {
@@ -40,6 +42,7 @@ data class VaultItemEntity(
         result = 31 * result + payloadNonce.contentHashCode()
         result = 31 * result + createdAt.hashCode()
         result = 31 * result + updatedAt.hashCode()
+        result = 31 * result + (deletedAt?.hashCode() ?: 0)
         return result
     }
 }

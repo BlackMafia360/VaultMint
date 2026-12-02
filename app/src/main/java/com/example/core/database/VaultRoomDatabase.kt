@@ -4,12 +4,14 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 
 @Database(
     entities = [VaultItemEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class VaultRoomDatabase : RoomDatabase() {
@@ -17,6 +19,12 @@ abstract class VaultRoomDatabase : RoomDatabase() {
 
     companion object {
         const val DATABASE_NAME = "vaultmint_encrypted.db"
+
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE vault_items ADD COLUMN deleted_at INTEGER DEFAULT NULL")
+            }
+        }
 
         @Volatile
         private var sqlCipherLoaded = false
@@ -47,6 +55,7 @@ abstract class VaultRoomDatabase : RoomDatabase() {
                 DATABASE_NAME
             )
                 .openHelperFactory(factory)
+                .addMigrations(MIGRATION_1_2)
                 .build()
         }
     }

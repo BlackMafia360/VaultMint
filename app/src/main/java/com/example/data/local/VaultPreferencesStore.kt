@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.core.crypto.Argon2KdfParams
 import com.example.core.crypto.EncryptedBlob
@@ -71,6 +72,7 @@ class VaultPreferencesStore(private val context: Context) {
         val LAST_BACKUP_ERROR = stringPreferencesKey("last_backup_error")
         val LAST_RESTORE_TS = longPreferencesKey("last_restore_ts")
         val LAST_RESTORE_ITEM_COUNT = intPreferencesKey("last_restore_item_count")
+        val CUSTOM_AUTH_FOLDERS = stringSetPreferencesKey("custom_auth_folders")
     }
 
     val securityPreferences: Flow<AppSecurityPreferences> = context.vaultDataStore.data.map { prefs ->
@@ -108,6 +110,10 @@ class VaultPreferencesStore(private val context: Context) {
             lastRestoreTimestamp = prefs[Keys.LAST_RESTORE_TS],
             lastRestoreItemCount = prefs[Keys.LAST_RESTORE_ITEM_COUNT]
         )
+    }
+
+    val customAuthFolders: Flow<Set<String>> = context.vaultDataStore.data.map { prefs ->
+        prefs[Keys.CUSTOM_AUTH_FOLDERS].orEmpty()
     }
 
     suspend fun getCryptoMetadata(): StoredVaultCryptoMetadata {
@@ -240,6 +246,24 @@ class VaultPreferencesStore(private val context: Context) {
         context.vaultDataStore.edit { prefs ->
             prefs[Keys.LAST_RESTORE_TS] = timestamp
             prefs[Keys.LAST_RESTORE_ITEM_COUNT] = itemCount
+        }
+    }
+
+    suspend fun addCustomAuthFolder(folderName: String) {
+        val clean = folderName.trim()
+        if (clean.isBlank()) return
+        context.vaultDataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_AUTH_FOLDERS].orEmpty()
+            prefs[Keys.CUSTOM_AUTH_FOLDERS] = current + clean
+        }
+    }
+
+    suspend fun removeCustomAuthFolder(folderName: String) {
+        val clean = folderName.trim()
+        if (clean.isBlank()) return
+        context.vaultDataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_AUTH_FOLDERS].orEmpty()
+            prefs[Keys.CUSTOM_AUTH_FOLDERS] = current - clean
         }
     }
 }

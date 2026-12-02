@@ -29,6 +29,8 @@ import com.example.data.models.VaultCategory
 import com.example.data.models.VaultItemSummary
 import com.example.data.models.VaultSecretPayload
 import com.example.features.authenticator.OtpAuthUriParser
+import com.example.features.generator.PasswordGenerator
+import com.example.features.generator.PasswordStrengthLabel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -51,7 +53,28 @@ data class CachedAuthenticatorAccount(
     val secretBase32: String,
     val algorithm: TotpAlgorithm,
     val digits: Int,
-    val periodSeconds: Int
+    val periodSeconds: Int,
+    val folderName: String = ""
+)
+
+data class PasswordHealthIssueItem(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val reason: String
+)
+
+data class VaultPasswordHealth(
+    val totalPasswords: Int = 0,
+    val reusedItems: List<PasswordHealthIssueItem> = emptyList(),
+    val weakItems: List<PasswordHealthIssueItem> = emptyList()
+)
+
+private data class CachedPasswordSnapshot(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val password: String
 )
 
 data class VaultDashboardMetrics(
@@ -154,8 +177,12 @@ class VaultViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val recentSummaries: StateFlow<List<VaultItemSummary>> = allSummaries.combine(lockState) { items, _ ->
-        items.sortedByDescending { it.updatedAt }.take(6)
+        items.sortedByDescending { it.updatedAt }.take(3)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val trashSummaries: StateFlow<List<VaultItemSummary>> =
+        container.vaultRepository.observeTrashSummaries()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // Decrypt 2FA accounts ONLY when authenticator items or unlock state change (never on a 1s timer),
     // preventing continuous SQLite/AES churn and preserving inactivity AutoLockTimeout.
@@ -185,10 +212,84 @@ class VaultViewModel(
                 secretBase32 = payload.secretBase32,
                 algorithm = payload.algorithm,
                 digits = payload.digits,
-                periodSeconds = payload.periodSeconds
+                periodSeconds = payload.periodSeconds,
+                folderName = payload.folderName.trim()
             )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val authFolders: StateFlow<List<String>> = combine(
+        container.preferencesStore.customAuthFolders,
+        authenticatorAccounts
+    ) { custom, accounts ->
+        (custom + accounts.map { it.folderName })
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+            .sortedBy { it.lowercase() }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val passwordMetaKey = allSummaries
+        .map { summaries ->
+            summaries.filter { it.category == VaultCategory.PASSWORD }
+                .map { "${it.id}:${it.updatedAt}:${it.title}" }
+        }
+        .distinctUntilChanged()
+
+    private val cachedPasswordSnapshots: StateFlow<List<CachedPasswordSnapshot>> = combine(
+        passwordMetaKey,
+        allSummaries,
+        lockState
+    ) { _, summaries, state ->
+        if (state != VaultLockState.UNLOCKED) return@combine emptyList()
+        summaries.filter { it.category == VaultCategory.PASSWORD }.mapNotNull { summary ->
+            val decrypted = runCatching { container.vaultRepository.getDecryptedItem(summary.id) }.getOrNull()
+            val payload = decrypted?.payload as? VaultSecretPayload.PasswordAccount ?: return@mapNotNull null
+            CachedPasswordSnapshot(
+                id = summary.id,
+                title = summary.title,
+                subtitle = summary.subtitle,
+                password = payload.password
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val passwordHealth: StateFlow<VaultPasswordHealth> = cachedPasswordSnapshots
+        .map { snapshots ->
+            val withPasswords = snapshots.filter { it.password.isNotEmpty() }
+            val byPassword = withPasswords.groupBy { it.password }
+            val reused = byPassword.values
+                .filter { it.size > 1 }
+                .flatten()
+                .map { snap ->
+                    val othersCount = (byPassword[snap.password]?.size ?: 1) - 1
+                    PasswordHealthIssueItem(
+                        id = snap.id,
+                        title = snap.title,
+                        subtitle = snap.subtitle,
+                        reason = "Shared with $othersCount other ${if (othersCount == 1) "account" else "accounts"}"
+                    )
+                }
+            val weak = withPasswords
+                .filter { snap ->
+                    val est = PasswordGenerator.estimateStrength(snap.password)
+                    est.label == PasswordStrengthLabel.WEAK || snap.password.length < 10
+                }
+                .map { snap ->
+                    PasswordHealthIssueItem(
+                        id = snap.id,
+                        title = snap.title,
+                        subtitle = snap.subtitle,
+                        reason = if (snap.password.length < 10) "Too short (${snap.password.length} chars)" else "Weak password"
+                    )
+                }
+            VaultPasswordHealth(
+                totalPasswords = snapshots.size,
+                reusedItems = reused,
+                weakItems = weak
+            )
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VaultPasswordHealth())
 
     init {
         refreshBiometricState()
@@ -369,17 +470,81 @@ class VaultViewModel(
         }
     }
 
-    suspend fun loadDecryptedItem(id: String): DecryptedVaultItem? {
-        recordActivity()
-        return container.vaultRepository.getDecryptedItem(id)
+    fun findReusedPasswordServices(password: String, excludeItemId: String?): List<String> {
+        if (password.isEmpty()) return emptyList()
+        return cachedPasswordSnapshots.value
+            .filter { it.id != excludeItemId && it.password == password }
+            .map { it.title }
     }
 
-    fun saveItem(id: String?, payload: VaultSecretPayload, isFavorite: Boolean, onDone: (String) -> Unit = {}) {
+    suspend fun loadDecryptedItem(id: String): DecryptedVaultItem? {
+        recordActivity()
+        return runCatching { container.vaultRepository.getDecryptedItem(id) }.getOrNull()
+    }
+
+    fun saveItem(
+        id: String?,
+        payload: VaultSecretPayload,
+        isFavorite: Boolean,
+        onError: (String) -> Unit = {},
+        onDone: (String) -> Unit = {}
+    ) {
         recordActivity()
         viewModelScope.launch {
-            val savedId = container.vaultRepository.saveItem(id, payload, isFavorite)
-            _statusMessage.value = "Saved to encrypted vault."
-            onDone(savedId)
+            try {
+                val savedId = container.vaultRepository.saveItem(id, payload, isFavorite)
+                if (payload is VaultSecretPayload.AuthenticatorAccount && payload.folderName.isNotBlank()) {
+                    container.preferencesStore.addCustomAuthFolder(payload.folderName)
+                }
+                _statusMessage.value = "Saved to encrypted vault."
+                onDone(savedId)
+            } catch (e: Exception) {
+                val msg = e.localizedMessage ?: "Failed to save item. Unlock vault and retry."
+                _statusMessage.value = msg
+                onError(msg)
+            }
+        }
+    }
+
+    fun createAuthFolder(folderName: String) {
+        val clean = folderName.trim()
+        if (clean.isEmpty()) return
+        recordActivity()
+        viewModelScope.launch {
+            runCatching { container.preferencesStore.addCustomAuthFolder(clean) }
+                .onSuccess { _statusMessage.value = "Folder \"$clean\" ready." }
+                .onFailure { _statusMessage.value = it.localizedMessage ?: "Could not create folder." }
+        }
+    }
+
+    fun moveAuthenticatorAccountsToFolder(accountIds: Set<String>, folderName: String) {
+        if (accountIds.isEmpty()) return
+        val cleanFolder = folderName.trim()
+        recordActivity()
+        viewModelScope.launch {
+            try {
+                if (cleanFolder.isNotEmpty()) {
+                    container.preferencesStore.addCustomAuthFolder(cleanFolder)
+                }
+                var movedCount = 0
+                accountIds.forEach { id ->
+                    val item = container.vaultRepository.getDecryptedItem(id)
+                    val payload = item?.payload as? VaultSecretPayload.AuthenticatorAccount ?: return@forEach
+                    container.vaultRepository.saveItem(
+                        id = item.id,
+                        payload = payload.copy(folderName = cleanFolder),
+                        isFavorite = item.isFavorite
+                    )
+                    movedCount++
+                }
+                _statusMessage.value = if (cleanFolder.isEmpty()) {
+                    "Removed $movedCount ${if (movedCount == 1) "key" else "keys"} from folder."
+                } else {
+                    "Moved $movedCount ${if (movedCount == 1) "key" else "keys"} to \"$cleanFolder\"."
+                }
+            } catch (e: Exception) {
+                _statusMessage.value = e.localizedMessage ?: "Failed to move 2FA keys."
+            }
         }
     }
 
@@ -400,32 +565,68 @@ class VaultViewModel(
     fun toggleFavorite(id: String, isFavorite: Boolean) {
         recordActivity()
         viewModelScope.launch {
-            container.vaultRepository.toggleFavorite(id, isFavorite)
+            runCatching { container.vaultRepository.toggleFavorite(id, isFavorite) }
+                .onFailure { _statusMessage.value = it.localizedMessage ?: "Could not update favorite." }
         }
     }
 
     fun toggleRecoveryCodeUsed(itemId: String, codeIndex: Int) {
         recordActivity()
         viewModelScope.launch {
-            val item = container.vaultRepository.getDecryptedItem(itemId) ?: return@launch
-            val payload = item.payload as? VaultSecretPayload.RecoveryCodes ?: return@launch
-            val updatedCodes = payload.codes.mapIndexed { idx, entry ->
-                if (idx == codeIndex) RecoveryCodeEntry(entry.code, !entry.used) else entry
+            runCatching {
+                val item = container.vaultRepository.getDecryptedItem(itemId) ?: return@runCatching
+                val payload = item.payload as? VaultSecretPayload.RecoveryCodes ?: return@runCatching
+                val updatedCodes = payload.codes.mapIndexed { idx, entry ->
+                    if (idx == codeIndex) RecoveryCodeEntry(entry.code, !entry.used) else entry
+                }
+                container.vaultRepository.saveItem(
+                    id = item.id,
+                    payload = payload.copy(codes = updatedCodes),
+                    isFavorite = item.isFavorite
+                )
+            }.onFailure {
+                _statusMessage.value = it.localizedMessage ?: "Could not update recovery code."
             }
-            container.vaultRepository.saveItem(
-                id = item.id,
-                payload = payload.copy(codes = updatedCodes),
-                isFavorite = item.isFavorite
-            )
         }
     }
 
     fun deleteItem(id: String, onDone: () -> Unit = {}) {
         recordActivity()
         viewModelScope.launch {
-            container.vaultRepository.deleteItem(id)
-            _statusMessage.value = "Item removed from vault."
-            onDone()
+            try {
+                container.vaultRepository.deleteItem(id)
+                _statusMessage.value = "Moved to Trash."
+                onDone()
+            } catch (e: Exception) {
+                _statusMessage.value = e.localizedMessage ?: "Failed to move item to Trash."
+            }
+        }
+    }
+
+    fun restoreItem(id: String) {
+        recordActivity()
+        viewModelScope.launch {
+            runCatching { container.vaultRepository.restoreItem(id) }
+                .onSuccess { _statusMessage.value = "Item restored to vault." }
+                .onFailure { _statusMessage.value = it.localizedMessage ?: "Failed to restore item." }
+        }
+    }
+
+    fun permanentlyDeleteItem(id: String) {
+        recordActivity()
+        viewModelScope.launch {
+            runCatching { container.vaultRepository.permanentlyDeleteItem(id) }
+                .onSuccess { _statusMessage.value = "Item permanently deleted." }
+                .onFailure { _statusMessage.value = it.localizedMessage ?: "Failed to delete item." }
+        }
+    }
+
+    fun emptyTrash() {
+        recordActivity()
+        viewModelScope.launch {
+            runCatching { container.vaultRepository.emptyTrash() }
+                .onSuccess { _statusMessage.value = "Trash emptied." }
+                .onFailure { _statusMessage.value = it.localizedMessage ?: "Failed to empty Trash." }
         }
     }
 

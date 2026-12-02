@@ -67,7 +67,8 @@ sealed interface VaultSecretPayload {
         val secretBase32: String,
         val algorithm: TotpAlgorithm = TotpAlgorithm.SHA1,
         val digits: Int = 6,
-        val periodSeconds: Int = 30
+        val periodSeconds: Int = 30,
+        val folderName: String = ""
     ) : VaultSecretPayload
 
     @Serializable
@@ -121,7 +122,8 @@ data class VaultItemSummary(
     val subtitle: String,
     val isFavorite: Boolean,
     val createdAt: Long,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val deletedAt: Long? = null
 )
 
 data class DecryptedVaultItem(

@@ -43,6 +43,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.example.R
 import com.example.VaultMintContainer
 import com.example.core.biometric.BiometricCapability
@@ -93,6 +95,12 @@ fun VaultItemDetailScreen(
 
     LaunchedEffect(itemId, unlockEpoch) {
         item = loadItem(itemId)
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        scope.launch {
+            item = loadItem(itemId)
+        }
     }
 
     fun requestReveal(fieldKey: String) {
@@ -151,8 +159,8 @@ fun VaultItemDetailScreen(
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
-            title = { Text("Delete Vault Item?") },
-            text = { Text("This permanently deletes \"${item?.title.orEmpty()}\" from your encrypted database.") },
+            title = { Text("Move Item to Trash?") },
+            text = { Text("\"${item?.title.orEmpty()}\" will be moved to Trash. You can restore it or permanently delete it anytime from Trash.") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -161,7 +169,7 @@ fun VaultItemDetailScreen(
                     },
                     modifier = Modifier.testTag("confirm_delete_item")
                 ) {
-                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                    Text("Move to Trash", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
@@ -269,6 +277,9 @@ fun VaultItemDetailScreen(
                     is VaultSecretPayload.AuthenticatorAccount -> {
                         SecretFieldRow("Issuer", p.issuer, false, true, {}, { onCopySecret("Issuer", p.issuer) })
                         SecretFieldRow("Account", p.accountName, false, true, {}, { onCopySecret("Account", p.accountName) })
+                        if (p.folderName.isNotBlank()) {
+                            SecretFieldRow("Folder", p.folderName, false, true, {}, {})
+                        }
                         SecretFieldRow(
                             label = "Secret Key",
                             value = p.secretBase32,

@@ -53,6 +53,7 @@ import com.example.features.generator.PasswordGeneratorScreen
 import com.example.features.lock.OnboardingSetupScreen
 import com.example.features.lock.VaultLockScreen
 import com.example.features.settings.SettingsScreen
+import com.example.features.vault.TrashScreen
 import com.example.features.vault.VaultItemDetailScreen
 import com.example.features.vault.VaultItemEditorScreen
 import com.example.features.vault.VaultListScreen
@@ -85,6 +86,9 @@ object PasswordGeneratorRoute
 
 @Serializable
 object QrScannerRoute
+
+@Serializable
+object TrashRoute
 
 private data class TopLevelTab<T : Any>(
     val route: T,
@@ -287,30 +291,39 @@ private fun UnlockedVaultShell(
                         val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
                         val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
                         val favoritesOnly by viewModel.favoritesOnly.collectAsStateWithLifecycle()
+                        val trashSummaries by viewModel.trashSummaries.collectAsStateWithLifecycle()
+                        val passwordHealth by viewModel.passwordHealth.collectAsStateWithLifecycle()
 
                         VaultListScreen(
                             items = filteredSummaries,
                             searchQuery = searchQuery,
                             selectedCategory = selectedCategory,
                             favoritesOnly = favoritesOnly,
+                            trashCount = trashSummaries.size,
+                            passwordHealth = passwordHealth,
                             onSearchChange = viewModel::setSearchQuery,
                             onSelectCategory = viewModel::setSelectedCategory,
                             onToggleFavoritesOnly = viewModel::setFavoritesOnly,
                             onToggleItemFavorite = viewModel::toggleFavorite,
-                            onOpenItem = { id -> navController.navigate(ItemDetailRoute(id)) }
+                            onOpenItem = { id -> navController.navigate(ItemDetailRoute(id)) },
+                            onOpenTrash = { navController.navigate(TrashRoute) }
                         )
                     }
 
                     composable<AuthenticatorRoute> {
                         val authenticatorAccounts by viewModel.authenticatorAccounts.collectAsStateWithLifecycle()
+                        val authFolders by viewModel.authFolders.collectAsStateWithLifecycle()
 
                         AuthenticatorScreen(
                             accounts = authenticatorAccounts,
+                            folders = authFolders,
                             onScanQr = { navController.navigate(QrScannerRoute) },
                             onAddManualAccount = { account ->
                                 viewModel.saveItem(null, account, isFavorite = false)
                             },
                             onAddFromUri = viewModel::addAuthenticatorFromUri,
+                            onCreateFolder = viewModel::createAuthFolder,
+                            onMoveAccountsToFolder = viewModel::moveAuthenticatorAccountsToFolder,
                             onCopyCode = viewModel::copySecret,
                             onOpenAccount = { id -> navController.navigate(ItemDetailRoute(id)) }
                         )
@@ -322,6 +335,7 @@ private fun UnlockedVaultShell(
                         val backupStatus by viewModel.backupStatus.collectAsStateWithLifecycle()
                         val driveHistory by viewModel.driveHistory.collectAsStateWithLifecycle()
                         val pendingRestore by viewModel.pendingRestore.collectAsStateWithLifecycle()
+                        val trashSummaries by viewModel.trashSummaries.collectAsStateWithLifecycle()
 
                         SettingsScreen(
                             container = container,
@@ -353,7 +367,20 @@ private fun UnlockedVaultShell(
                             onRestoreLatestDriveBackup = viewModel::restoreLatestDriveBackup,
                             onRefreshDriveHistory = { viewModel.refreshDriveBackupHistory(quiet = true) },
                             onDownloadDriveBackup = viewModel::downloadDriveBackupForRestore,
+                            trashCount = trashSummaries.size,
+                            onOpenTrash = { navController.navigate(TrashRoute) },
                             onShowMessage = viewModel::showMessage
+                        )
+                    }
+
+                    composable<TrashRoute> {
+                        val trashSummaries by viewModel.trashSummaries.collectAsStateWithLifecycle()
+                        TrashScreen(
+                            trashItems = trashSummaries,
+                            onRestore = viewModel::restoreItem,
+                            onPermanentlyDelete = viewModel::permanentlyDeleteItem,
+                            onEmptyTrash = viewModel::emptyTrash,
+                            onBack = { navController.popBackStack() }
                         )
                     }
 
@@ -390,15 +417,23 @@ private fun UnlockedVaultShell(
                         val initialCategory = runCatching {
                             VaultCategory.valueOf(args.initialCategoryName)
                         }.getOrDefault(VaultCategory.PASSWORD)
+                        val authFolders by viewModel.authFolders.collectAsStateWithLifecycle()
 
                         VaultItemEditorScreen(
                             existingItemId = args.itemId,
                             initialCategory = initialCategory,
+                            availableAuthFolders = authFolders,
+                            findReusedPasswordServices = viewModel::findReusedPasswordServices,
+                            onUserActivity = viewModel::recordActivity,
                             loadItem = viewModel::loadDecryptedItem,
-                            onSave = { id, payload, fav ->
-                                viewModel.saveItem(id, payload, fav) {
-                                    navController.popBackStack()
-                                }
+                            onSave = { id, payload, fav, onError ->
+                                viewModel.saveItem(
+                                    id = id,
+                                    payload = payload,
+                                    isFavorite = fav,
+                                    onError = onError,
+                                    onDone = { navController.popBackStack() }
+                                )
                             },
                             onCancel = { navController.popBackStack() }
                         )

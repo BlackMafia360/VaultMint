@@ -9,8 +9,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -18,16 +20,27 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Clear
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.HealthAndSafety
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,6 +50,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.VaultPasswordHealth
 import com.example.data.models.VaultCategory
 import com.example.data.models.VaultItemSummary
 import com.example.ui.components.VaultCard
@@ -49,12 +63,28 @@ fun VaultListScreen(
     searchQuery: String,
     selectedCategory: VaultCategory?,
     favoritesOnly: Boolean,
+    trashCount: Int = 0,
+    passwordHealth: VaultPasswordHealth = VaultPasswordHealth(),
     onSearchChange: (String) -> Unit,
     onSelectCategory: (VaultCategory?) -> Unit,
     onToggleFavoritesOnly: (Boolean) -> Unit,
     onToggleItemFavorite: (String, Boolean) -> Unit,
-    onOpenItem: (String) -> Unit
+    onOpenItem: (String) -> Unit,
+    onOpenTrash: () -> Unit = {}
 ) {
+    var showHealthDialog by remember { mutableStateOf(false) }
+
+    if (showHealthDialog) {
+        PasswordHealthDialog(
+            health = passwordHealth,
+            onDismiss = { showHealthDialog = false },
+            onOpenItem = { id ->
+                showHealthDialog = false
+                onOpenItem(id)
+            }
+        )
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -62,24 +92,65 @@ fun VaultListScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = onSearchChange,
-                placeholder = { Text("Search accounts, usernames, or categories") },
-                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = "Search") },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchChange("") }) {
-                            Icon(Icons.Outlined.Clear, contentDescription = "Clear search")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchChange,
+                    placeholder = { Text("Search accounts or categories") },
+                    leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = "Search") },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { onSearchChange("") }) {
+                                Icon(Icons.Outlined.Clear, contentDescription = "Clear search")
+                            }
                         }
-                    }
-                },
-                singleLine = true,
-                shape = MaterialTheme.shapes.medium,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("vault_search_input")
-            )
+                    },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("vault_search_input")
+                )
+                IconButton(
+                    onClick = onOpenTrash,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("vault_open_trash_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.DeleteOutline,
+                        contentDescription = if (trashCount > 0) "Trash ($trashCount items)" else "Trash",
+                        tint = if (trashCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            val issueCount = passwordHealth.reusedItems.size + passwordHealth.weakItems.size
+            if (passwordHealth.totalPasswords > 0 && issueCount > 0) {
+                AssistChip(
+                    onClick = { showHealthDialog = true },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.HealthAndSafety,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    label = {
+                        val parts = buildList {
+                            if (passwordHealth.reusedItems.isNotEmpty()) add("${passwordHealth.reusedItems.size} reused")
+                            if (passwordHealth.weakItems.isNotEmpty()) add("${passwordHealth.weakItems.size} weak")
+                        }
+                        Text("Password Health: ${parts.joinToString(" • ")}")
+                    },
+                    modifier = Modifier.testTag("password_health_chip")
+                )
+            }
 
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
@@ -214,4 +285,75 @@ fun VaultListScreen(
             }
         }
     }
+}
+
+@Composable
+private fun PasswordHealthDialog(
+    health: VaultPasswordHealth,
+    onDismiss: () -> Unit,
+    onOpenItem: (String) -> Unit
+) {
+    val combined = remember(health) {
+        val reusedTagged = health.reusedItems.map { "Reused" to it }
+        val weakTagged = health.weakItems.map { "Weak" to it }
+        reusedTagged + weakTagged
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Password Health Report") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Free offline audit of ${health.totalPasswords} saved passwords. Tap an account to update its password.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(combined, key = { "${it.first}:${it.second.id}" }) { (tag, issue) ->
+                        Surface(
+                            onClick = { onOpenItem(issue.id) },
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.WarningAmber,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${issue.title} ($tag)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = issue.reason,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
 }

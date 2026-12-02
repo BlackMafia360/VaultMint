@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Info
@@ -114,6 +115,8 @@ fun SettingsScreen(
     onRestoreLatestDriveBackup: (Activity?, (IntentSenderRequest) -> Unit) -> Unit,
     onRefreshDriveHistory: () -> Unit,
     onDownloadDriveBackup: (String, String, Activity?, (IntentSenderRequest) -> Unit) -> Unit,
+    trashCount: Int = 0,
+    onOpenTrash: () -> Unit = {},
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -333,6 +336,14 @@ fun SettingsScreen(
                     subtitle = "Re-wrap vault encryption key with a fresh Argon2id salt",
                     onClick = { showChangePasswordDialog = true },
                     testTag = "settings_change_master_password"
+                )
+                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                SettingsActionRow(
+                    icon = Icons.Outlined.DeleteOutline,
+                    title = if (trashCount > 0) "Trash / Recycle Bin ($trashCount)" else "Trash / Recycle Bin",
+                    subtitle = "Restore deleted items or permanently erase them",
+                    onClick = onOpenTrash,
+                    testTag = "settings_open_trash"
                 )
                 HorizontalDivider(Modifier.padding(vertical = 10.dp))
 

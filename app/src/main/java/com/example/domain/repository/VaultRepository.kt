@@ -23,6 +23,7 @@ interface VaultRepository {
     fun lockVault()
 
     fun observeSummaries(): Flow<List<VaultItemSummary>>
+    fun observeTrashSummaries(): Flow<List<VaultItemSummary>>
     suspend fun getDecryptedItem(id: String): DecryptedVaultItem?
     suspend fun getAllDecryptedItems(): List<DecryptedVaultItem>
     suspend fun saveItem(
@@ -33,6 +34,9 @@ interface VaultRepository {
 
     suspend fun toggleFavorite(id: String, isFavorite: Boolean)
     suspend fun deleteItem(id: String)
+    suspend fun restoreItem(id: String)
+    suspend fun permanentlyDeleteItem(id: String)
+    suspend fun emptyTrash()
     suspend fun replaceAllItems(items: List<DecryptedVaultItem>)
 }
 

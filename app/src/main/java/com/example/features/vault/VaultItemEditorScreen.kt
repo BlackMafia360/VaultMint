@@ -16,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -25,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -36,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -48,6 +51,7 @@ import com.example.data.models.VaultSecretPayload
 import com.example.features.authenticator.Base32Codec
 import com.example.features.generator.PasswordGenerator
 import com.example.features.generator.PasswordOptions
+import com.example.features.generator.PasswordStrengthLabel
 import com.example.ui.components.icon
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -55,13 +59,19 @@ import com.example.ui.components.icon
 fun VaultItemEditorScreen(
     existingItemId: String?,
     initialCategory: VaultCategory,
+    availableAuthFolders: List<String> = emptyList(),
+    findReusedPasswordServices: (String, String?) -> List<String> = { _, _ -> emptyList() },
+    onUserActivity: () -> Unit = {},
     loadItem: suspend (String) -> DecryptedVaultItem?,
-    onSave: (String?, VaultSecretPayload, Boolean) -> Unit,
+    onSave: (String?, VaultSecretPayload, Boolean, (String) -> Unit) -> Unit,
     onCancel: () -> Unit
 ) {
+    val focusManager = LocalFocusManager.current
     var category by remember { mutableStateOf(initialCategory) }
     var isFavorite by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var isLoaded by remember(existingItemId) { mutableStateOf(existingItemId == null) }
+    var isSaving by remember { mutableStateOf(false) }
 
     // Shared form fields
     var f1 by remember { mutableStateOf("") } // title / service / network / issuer
@@ -70,7 +80,7 @@ fun VaultItemEditorScreen(
     var f4 by remember { mutableStateOf("") } // password / accessToken / address
     var f5 by remember { mutableStateOf("") } // url / secret / content / additional
     var f6 by remember { mutableStateOf("") } // notes / endpoint
-    var f7 by remember { mutableStateOf("General") } // category label
+    var f7 by remember { mutableStateOf("General") } // category label / authenticator folder
     var totpAlgorithm by remember { mutableStateOf(TotpAlgorithm.SHA1) }
     var totpDigits by remember { mutableStateOf(6) }
     var totpPeriod by remember { mutableStateOf(30) }
@@ -90,6 +100,7 @@ fun VaultItemEditorScreen(
                     }
                     is VaultSecretPayload.AuthenticatorAccount -> {
                         f1 = p.issuer; f2 = p.accountName; f3 = p.secretBase32
+                        f7 = p.folderName
                         totpAlgorithm = p.algorithm; totpDigits = p.digits; totpPeriod = p.periodSeconds
                     }
                     is VaultSecretPayload.RecoveryCodes -> {
@@ -112,11 +123,33 @@ fun VaultItemEditorScreen(
                         f1 = p.title; f2 = p.fullName; f3 = p.email; f4 = p.phone; f5 = p.address; f6 = p.additionalInfo
                     }
                 }
+            } else {
+                errorMessage = "Could not load item. Try unlocking the vault again."
             }
+            isLoaded = true
         } else if (initialCategory == VaultCategory.WIFI) {
             f2 = "WPA2/WPA3"
         } else if (initialCategory == VaultCategory.API_KEY) {
             f7 = "Development"
+        } else if (initialCategory == VaultCategory.AUTHENTICATOR) {
+            f7 = ""
+        }
+    }
+
+    val reusedServices = remember(category, f4, existingItemId) {
+        if (category == VaultCategory.PASSWORD && f4.isNotEmpty()) {
+            findReusedPasswordServices(f4, existingItemId)
+        } else {
+            emptyList()
+        }
+    }
+
+    val passwordWeakWarning = remember(category, f4) {
+        if (category == VaultCategory.PASSWORD && f4.isNotEmpty()) {
+            val strength = PasswordGenerator.estimateStrength(f4)
+            strength.label == PasswordStrengthLabel.WEAK || f4.length < 10
+        } else {
+            false
         }
     }
 
@@ -148,6 +181,7 @@ fun VaultItemEditorScreen(
                         FilterChip(
                             selected = category == cat,
                             onClick = {
+                                onUserActivity()
                                 category = cat
                                 errorMessage = null
                                 f1 = ""; f2 = if (cat == VaultCategory.WIFI) "WPA2/WPA3" else ""
@@ -155,6 +189,7 @@ fun VaultItemEditorScreen(
                                 f7 = when (cat) {
                                     VaultCategory.API_KEY -> "Development"
                                     VaultCategory.SECURE_NOTE -> "Private"
+                                    VaultCategory.AUTHENTICATOR -> ""
                                     else -> "General"
                                 }
                             },
@@ -169,16 +204,17 @@ fun VaultItemEditorScreen(
 
             when (category) {
                 VaultCategory.PASSWORD -> {
-                    OutlinedTextField(f1, { f1 = it }, label = { Text("Service or Website Name *") }, modifier = Modifier.fillMaxWidth().testTag("editor_service_name"))
-                    OutlinedTextField(f2, { f2 = it }, label = { Text("Username") }, modifier = Modifier.fillMaxWidth().testTag("editor_username"))
-                    OutlinedTextField(f3, { f3 = it }, label = { Text("Email Address") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f1, { onUserActivity(); f1 = it }, label = { Text("Service or Website Name *") }, modifier = Modifier.fillMaxWidth().testTag("editor_service_name"))
+                    OutlinedTextField(f2, { onUserActivity(); f2 = it }, label = { Text("Username") }, modifier = Modifier.fillMaxWidth().testTag("editor_username"))
+                    OutlinedTextField(f3, { onUserActivity(); f3 = it }, label = { Text("Email Address") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(
                         value = f4,
-                        onValueChange = { f4 = it },
+                        onValueChange = { onUserActivity(); f4 = it },
                         label = { Text("Password") },
                         visualTransformation = if (showSecretInput) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
                             IconButton(onClick = {
+                                onUserActivity()
                                 f4 = PasswordGenerator.generate(PasswordOptions(length = 20))
                                 showSecretInput = true
                             }) {
@@ -187,69 +223,112 @@ fun VaultItemEditorScreen(
                         },
                         modifier = Modifier.fillMaxWidth().testTag("editor_password")
                     )
-                    OutlinedTextField(f5, { f5 = it }, label = { Text("Website URL") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(f7, { f7 = it }, label = { Text("Category Label") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(f6, { f6 = it }, label = { Text("Notes") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                    if (reusedServices.isNotEmpty() || passwordWeakWarning) {
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.WarningAmber,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                                Text(
+                                    text = if (reusedServices.isNotEmpty()) {
+                                        "Reused password: also used by ${reusedServices.take(3).joinToString(", ")}. Tap the wand icon to generate a unique password."
+                                    } else {
+                                        "Weak password: consider using at least 10 mixed characters."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(f5, { onUserActivity(); f5 = it }, label = { Text("Website URL") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f7, { onUserActivity(); f7 = it }, label = { Text("Category Label") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f6, { onUserActivity(); f6 = it }, label = { Text("Notes") }, minLines = 2, modifier = Modifier.fillMaxWidth())
                 }
 
                 VaultCategory.AUTHENTICATOR -> {
-                    OutlinedTextField(f1, { f1 = it }, label = { Text("Issuer (e.g., GitHub)") }, modifier = Modifier.fillMaxWidth().testTag("editor_issuer"))
-                    OutlinedTextField(f2, { f2 = it }, label = { Text("Account Name *") }, modifier = Modifier.fillMaxWidth().testTag("editor_account"))
-                    OutlinedTextField(f3, { f3 = it }, label = { Text("Base32 Secret Key *") }, modifier = Modifier.fillMaxWidth().testTag("editor_totp_secret"))
+                    OutlinedTextField(f1, { onUserActivity(); f1 = it }, label = { Text("Issuer (e.g., ChatGPT, GitHub)") }, modifier = Modifier.fillMaxWidth().testTag("editor_issuer"))
+                    OutlinedTextField(f2, { onUserActivity(); f2 = it }, label = { Text("Account Name *") }, modifier = Modifier.fillMaxWidth().testTag("editor_account"))
+                    OutlinedTextField(f3, { onUserActivity(); f3 = it }, label = { Text("Base32 Secret Key *") }, modifier = Modifier.fillMaxWidth().testTag("editor_totp_secret"))
+                    OutlinedTextField(f7, { onUserActivity(); f7 = it }, label = { Text("Folder (optional, e.g., ChatGPT)") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("editor_auth_folder"))
+                    if (availableAuthFolders.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(availableAuthFolders) { folder ->
+                                FilterChip(
+                                    selected = f7.trim().equals(folder, ignoreCase = true),
+                                    onClick = {
+                                        onUserActivity()
+                                        f7 = if (f7.trim().equals(folder, ignoreCase = true)) "" else folder
+                                    },
+                                    label = { Text(folder) }
+                                )
+                            }
+                        }
+                    }
                 }
 
                 VaultCategory.RECOVERY_CODES -> {
-                    OutlinedTextField(f1, { f1 = it }, label = { Text("Service Name *") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f1, { onUserActivity(); f1 = it }, label = { Text("Service Name *") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(
                         value = f2,
-                        onValueChange = { f2 = it },
+                        onValueChange = { onUserActivity(); f2 = it },
                         label = { Text("Recovery Codes (one per line)") },
                         minLines = 4,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(f6, { f6 = it }, label = { Text("Notes") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f6, { onUserActivity(); f6 = it }, label = { Text("Notes") }, minLines = 2, modifier = Modifier.fillMaxWidth())
                 }
 
                 VaultCategory.API_KEY -> {
-                    OutlinedTextField(f1, { f1 = it }, label = { Text("Service Name *") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(f3, { f3 = it }, label = { Text("API Key") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(f4, { f4 = it }, label = { Text("Access Token") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(f5, { f5 = it }, label = { Text("Secret") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(f6, { f6 = it }, label = { Text("Endpoint or URL") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(f7, { f7 = it }, label = { Text("Category") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(f2, { f2 = it }, label = { Text("Notes") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f1, { onUserActivity(); f1 = it }, label = { Text("Service Name *") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f3, { onUserActivity(); f3 = it }, label = { Text("API Key") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f4, { onUserActivity(); f4 = it }, label = { Text("Access Token") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f5, { onUserActivity(); f5 = it }, label = { Text("Secret") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f6, { onUserActivity(); f6 = it }, label = { Text("Endpoint or URL") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f7, { onUserActivity(); f7 = it }, label = { Text("Category") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f2, { onUserActivity(); f2 = it }, label = { Text("Notes") }, minLines = 2, modifier = Modifier.fillMaxWidth())
                 }
 
                 VaultCategory.SECURE_NOTE -> {
-                    OutlinedTextField(f1, { f1 = it }, label = { Text("Title *") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(f7, { f7 = it }, label = { Text("Category") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(f5, { f5 = it }, label = { Text("Secure Note Content") }, minLines = 5, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f1, { onUserActivity(); f1 = it }, label = { Text("Title *") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f7, { onUserActivity(); f7 = it }, label = { Text("Category") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f5, { onUserActivity(); f5 = it }, label = { Text("Secure Note Content") }, minLines = 5, modifier = Modifier.fillMaxWidth())
                 }
 
                 VaultCategory.WIFI -> {
-                    OutlinedTextField(f1, { f1 = it }, label = { Text("Network Name (SSID) *") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f1, { onUserActivity(); f1 = it }, label = { Text("Network Name (SSID) *") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(
                         value = f4,
-                        onValueChange = { f4 = it },
+                        onValueChange = { onUserActivity(); f4 = it },
                         label = { Text("Wi-Fi Password") },
                         trailingIcon = {
-                            IconButton(onClick = { f4 = PasswordGenerator.generate(PasswordOptions(length = 18)) }) {
+                            IconButton(onClick = { onUserActivity(); f4 = PasswordGenerator.generate(PasswordOptions(length = 18)) }) {
                                 Icon(Icons.Outlined.AutoFixHigh, contentDescription = "Generate password")
                             }
                         },
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(f2, { f2 = it }, label = { Text("Security Type (e.g., WPA3)") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(f6, { f6 = it }, label = { Text("Notes") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f2, { onUserActivity(); f2 = it }, label = { Text("Security Type (e.g., WPA3)") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f6, { onUserActivity(); f6 = it }, label = { Text("Notes") }, minLines = 2, modifier = Modifier.fillMaxWidth())
                 }
 
                 VaultCategory.PERSONAL_INFO -> {
-                    OutlinedTextField(f1, { f1 = it }, label = { Text("Title *") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(f2, { f2 = it }, label = { Text("Full Name") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(f3, { f3 = it }, label = { Text("Email") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(f4, { f4 = it }, label = { Text("Phone") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(f5, { f5 = it }, label = { Text("Address") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(f6, { f6 = it }, label = { Text("Additional Information") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f1, { onUserActivity(); f1 = it }, label = { Text("Title *") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f2, { onUserActivity(); f2 = it }, label = { Text("Full Name") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f3, { onUserActivity(); f3 = it }, label = { Text("Email") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f4, { onUserActivity(); f4 = it }, label = { Text("Phone") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f5, { onUserActivity(); f5 = it }, label = { Text("Address") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f6, { onUserActivity(); f6 = it }, label = { Text("Additional Information") }, minLines = 2, modifier = Modifier.fillMaxWidth())
                 }
             }
 
@@ -259,7 +338,7 @@ fun VaultItemEditorScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("Mark as Favorite", style = MaterialTheme.typography.bodyLarge)
-                Switch(checked = isFavorite, onCheckedChange = { isFavorite = it })
+                Switch(checked = isFavorite, onCheckedChange = { onUserActivity(); isFavorite = it })
             }
 
             errorMessage?.let {
@@ -271,12 +350,17 @@ fun VaultItemEditorScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 OutlinedButton(
-                    onClick = onCancel,
+                    onClick = {
+                        focusManager.clearFocus()
+                        onCancel()
+                    },
+                    enabled = !isSaving,
                     modifier = Modifier.weight(1f).height(50.dp)
                 ) {
                     Text("Cancel")
                 }
                 Button(
+                    enabled = isLoaded && !isSaving,
                     onClick = {
                         val payload: VaultSecretPayload? = when (category) {
                             VaultCategory.PASSWORD -> {
@@ -303,7 +387,8 @@ fun VaultItemEditorScreen(
                                         secretBase32 = f3.trim().replace(" ", "").replace("-", "").uppercase(),
                                         algorithm = totpAlgorithm,
                                         digits = totpDigits,
-                                        periodSeconds = totpPeriod
+                                        periodSeconds = totpPeriod,
+                                        folderName = f7.trim()
                                     )
                                 }
                             }
@@ -351,12 +436,18 @@ fun VaultItemEditorScreen(
                             }
                         }
                         if (payload != null) {
-                            onSave(existingItemId, payload, isFavorite)
+                            focusManager.clearFocus()
+                            isSaving = true
+                            errorMessage = null
+                            onSave(existingItemId, payload, isFavorite) { err ->
+                                isSaving = false
+                                errorMessage = err
+                            }
                         }
                     },
                     modifier = Modifier.weight(1f).height(50.dp).testTag("editor_save_button")
                 ) {
-                    Text("Save")
+                    Text(if (isSaving) "Saving..." else "Save")
                 }
             }
             Spacer(Modifier.height(16.dp))

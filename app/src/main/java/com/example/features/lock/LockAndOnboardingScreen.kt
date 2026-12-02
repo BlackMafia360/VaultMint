@@ -282,12 +282,6 @@ fun VaultLockScreen(
         }
     }
 
-    LaunchedEffect(canUseBioNow) {
-        if (canUseBioNow) {
-            triggerBiometric()
-        }
-    }
-
     Scaffold { innerPadding ->
         Box(
             modifier = Modifier

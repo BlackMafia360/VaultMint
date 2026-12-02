@@ -1,9 +1,13 @@
 package com.example.features.authenticator
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,25 +17,39 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,6 +59,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
@@ -50,29 +69,56 @@ import androidx.compose.ui.unit.dp
 import com.example.CachedAuthenticatorAccount
 import com.example.R
 import com.example.data.models.VaultSecretPayload
-import com.example.ui.components.VaultCard
 import com.example.ui.theme.MonoCodeStyle
 import kotlinx.coroutines.delay
+
+private const val FILTER_ALL = "__ALL__"
+private const val FILTER_UNFILED = "__UNFILED__"
 
 data class AuthenticatorLiveItem(
     val id: String,
     val title: String,
     val accountName: String,
     val issuer: String,
+    val folderName: String,
     val isFavorite: Boolean,
     val codeResult: TotpCodeResult
 )
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AuthenticatorScreen(
     accounts: List<CachedAuthenticatorAccount>,
+    folders: List<String> = emptyList(),
     onScanQr: () -> Unit,
     onAddManualAccount: (VaultSecretPayload.AuthenticatorAccount) -> Unit,
     onAddFromUri: (String, (Boolean, String) -> Unit) -> Unit,
+    onCreateFolder: (String) -> Unit = {},
+    onMoveAccountsToFolder: (Set<String>, String) -> Unit = { _, _ -> },
     onCopyCode: (String, String) -> Unit,
     onOpenAccount: (String) -> Unit
 ) {
     var showManualDialog by remember { mutableStateOf(false) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var showMoveToFolderDialog by remember { mutableStateOf(false) }
+    var selectedFolderFilter by remember { mutableStateOf(FILTER_ALL) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    BackHandler(enabled = selectedIds.isNotEmpty()) {
+        selectedIds = emptySet()
+    }
+
+    // Prune stale selections if accounts list changes
+    val validAccountIds = remember(accounts) { accounts.map { it.id }.toSet() }
+    val activeSelection = remember(selectedIds, validAccountIds) { selectedIds.intersect(validAccountIds) }
+
+    val filteredAccounts = remember(accounts, selectedFolderFilter) {
+        when (selectedFolderFilter) {
+            FILTER_ALL -> accounts
+            FILTER_UNFILED -> accounts.filter { it.folderName.isBlank() }
+            else -> accounts.filter { it.folderName.equals(selectedFolderFilter, ignoreCase = true) }
+        }
+    }
 
     // Run TOTP clock strictly while AuthenticatorScreen is composed, aligned to whole seconds
     val nowMillis by produceState(initialValue = System.currentTimeMillis()) {
@@ -84,8 +130,8 @@ fun AuthenticatorScreen(
         }
     }
 
-    val liveItems = remember(accounts, nowMillis) {
-        accounts.mapNotNull { account ->
+    val liveItems = remember(filteredAccounts, nowMillis) {
+        filteredAccounts.mapNotNull { account ->
             val codeResult = runCatching {
                 TotpEngine.generateCode(
                     secretBase32 = account.secretBase32,
@@ -101,6 +147,7 @@ fun AuthenticatorScreen(
                 title = account.title,
                 accountName = account.accountName,
                 issuer = account.issuer,
+                folderName = account.folderName,
                 isFavorite = account.isFavorite,
                 codeResult = codeResult
             )
@@ -108,7 +155,14 @@ fun AuthenticatorScreen(
     }
 
     if (showManualDialog) {
+        val defaultFolder = if (selectedFolderFilter != FILTER_ALL && selectedFolderFilter != FILTER_UNFILED) {
+            selectedFolderFilter
+        } else {
+            ""
+        }
         ManualAuthenticatorDialog(
+            initialFolder = defaultFolder,
+            availableFolders = folders,
             onDismiss = { showManualDialog = false },
             onAddManual = { payload ->
                 onAddManualAccount(payload)
@@ -122,36 +176,176 @@ fun AuthenticatorScreen(
         )
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Button(
-                onClick = onScanQr,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .testTag("auth_scan_qr_button")
-            ) {
-                Icon(Icons.Outlined.QrCodeScanner, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.auth_scan_qr))
+    if (showCreateFolderDialog) {
+        CreateFolderDialog(
+            onDismiss = { showCreateFolderDialog = false },
+            onCreate = { name ->
+                onCreateFolder(name)
+                selectedFolderFilter = name.trim()
+                showCreateFolderDialog = false
             }
-            FilledTonalButton(
-                onClick = { showManualDialog = true },
+        )
+    }
+
+    if (showMoveToFolderDialog && activeSelection.isNotEmpty()) {
+        MoveToFolderDialog(
+            selectedCount = activeSelection.size,
+            folders = folders,
+            onDismiss = { showMoveToFolderDialog = false },
+            onSelectFolder = { target ->
+                onMoveAccountsToFolder(activeSelection, target)
+                selectedIds = emptySet()
+                showMoveToFolderDialog = false
+            }
+        )
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (activeSelection.isNotEmpty()) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .testTag("auth_manual_entry_button")
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                shape = MaterialTheme.shapes.medium
             ) {
-                Icon(Icons.Outlined.Key, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.auth_manual_entry))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { selectedIds = emptySet() }) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Cancel selection")
+                        }
+                        Text(
+                            text = "${activeSelection.size} selected",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = {
+                                val visibleIds = liveItems.map { it.id }.toSet()
+                                selectedIds = if (activeSelection.containsAll(visibleIds)) {
+                                    emptySet()
+                                } else {
+                                    activeSelection + visibleIds
+                                }
+                            }
+                        ) {
+                            Text("All")
+                        }
+                        Button(
+                            onClick = { showMoveToFolderDialog = true },
+                            modifier = Modifier.testTag("auth_move_to_folder_button")
+                        ) {
+                            Icon(Icons.Outlined.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Move")
+                        }
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = onScanQr,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("auth_scan_qr_button")
+                ) {
+                    Icon(Icons.Outlined.QrCodeScanner, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.auth_scan_qr))
+                }
+                FilledTonalButton(
+                    onClick = { showManualDialog = true },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("auth_manual_entry_button")
+                ) {
+                    Icon(Icons.Outlined.Key, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.auth_manual_entry))
+                }
             }
         }
+
+        // Folder Filter Strip
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            item {
+                FilterChip(
+                    selected = selectedFolderFilter == FILTER_ALL,
+                    onClick = { selectedFolderFilter = FILTER_ALL },
+                    label = { Text("All (${accounts.size})") },
+                    modifier = Modifier.testTag("auth_folder_all")
+                )
+            }
+            if (folders.isNotEmpty()) {
+                val unfiledCount = accounts.count { it.folderName.isBlank() }
+                if (unfiledCount > 0) {
+                    item {
+                        FilterChip(
+                            selected = selectedFolderFilter == FILTER_UNFILED,
+                            onClick = {
+                                selectedFolderFilter = if (selectedFolderFilter == FILTER_UNFILED) FILTER_ALL else FILTER_UNFILED
+                            },
+                            label = { Text("Unfiled ($unfiledCount)") }
+                        )
+                    }
+                }
+            }
+            items(folders, key = { it }) { folder ->
+                val count = accounts.count { it.folderName.equals(folder, ignoreCase = true) }
+                FilterChip(
+                    selected = selectedFolderFilter.equals(folder, ignoreCase = true),
+                    onClick = {
+                        selectedFolderFilter = if (selectedFolderFilter.equals(folder, ignoreCase = true)) FILTER_ALL else folder
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (selectedFolderFilter.equals(folder, ignoreCase = true)) {
+                                Icons.Outlined.FolderOpen
+                            } else {
+                                Icons.Outlined.Folder
+                            },
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = { Text("$folder ($count)") },
+                    modifier = Modifier.testTag("auth_folder_chip_${folder.lowercase()}")
+                )
+            }
+            item {
+                AssistChip(
+                    onClick = { showCreateFolderDialog = true },
+                    leadingIcon = {
+                        Icon(Icons.Outlined.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = { Text("New Folder") },
+                    modifier = Modifier.testTag("auth_new_folder_button")
+                )
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
 
         if (liveItems.isEmpty()) {
             Column(
@@ -168,10 +362,17 @@ fun AuthenticatorScreen(
                     modifier = Modifier.size(56.dp)
                 )
                 Spacer(Modifier.height(14.dp))
-                Text("No 2FA Accounts Yet", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = if (accounts.isEmpty()) "No 2FA Accounts Yet" else "No 2FA Keys in This Folder",
+                    style = MaterialTheme.typography.titleMedium
+                )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Scan a QR code or enter a setup key manually. All TOTP codes are computed offline inside your encrypted vault.",
+                    text = if (accounts.isEmpty()) {
+                        "Scan a QR code or enter a setup key manually. Long-press any 2FA card to organize keys into folders."
+                    } else {
+                        "Long-press any 2FA key in \"All\" and tap Move to organize keys into this folder."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -190,63 +391,111 @@ fun AuthenticatorScreen(
                     )
                     val isExpiring = item.codeResult.remainingSeconds <= 5
                     val formattedCode = formatOtpCode(item.codeResult.code)
+                    val isSelected = activeSelection.contains(item.id)
+                    val inSelectionMode = activeSelection.isNotEmpty()
 
-                    VaultCard(
-                        onClick = { onOpenAccount(item.id) },
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        },
+                        border = BorderStroke(
+                            width = if (isSelected) 2.dp else 1.dp,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.medium)
+                            .combinedClickable(
+                                onClick = {
+                                    if (inSelectionMode) {
+                                        selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
+                                    } else {
+                                        onOpenAccount(item.id)
+                                    }
+                                },
+                                onLongClick = {
+                                    selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
+                                }
+                            )
                             .testTag("totp_card_${item.id}")
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = item.issuer.ifBlank { item.title },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = item.accountName,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    if (inSelectionMode) {
+                                        Icon(
+                                            imageVector = if (isSelected) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                                            contentDescription = if (isSelected) "Selected" else "Not selected",
+                                            tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.issuer.ifBlank { item.title },
+                                            style = MaterialTheme.typography.titleMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = item.accountName,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (item.folderName.isNotBlank() && selectedFolderFilter == FILTER_ALL) {
+                                            Text(
+                                                text = "Folder: ${item.folderName}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                                TotpCountdownRing(
+                                    progress = animatedProgress,
+                                    remainingSeconds = item.codeResult.remainingSeconds,
+                                    isExpiring = isExpiring
                                 )
                             }
-                            TotpCountdownRing(
-                                progress = animatedProgress,
-                                remainingSeconds = item.codeResult.remainingSeconds,
-                                isExpiring = isExpiring
-                            )
-                        }
 
-                        Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(12.dp))
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = formattedCode,
-                                style = MonoCodeStyle,
-                                color = if (isExpiring) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                            )
-                            IconButton(
-                                onClick = { onCopyCode("2FA Code", item.codeResult.code) },
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("copy_totp_${item.id}")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.ContentCopy,
-                                    contentDescription = "Copy 2FA code",
-                                    tint = MaterialTheme.colorScheme.primary
+                                Text(
+                                    text = formattedCode,
+                                    style = MonoCodeStyle,
+                                    color = if (isExpiring) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                                 )
+                                IconButton(
+                                    onClick = { onCopyCode("2FA Code", item.codeResult.code) },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("copy_totp_${item.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ContentCopy,
+                                        contentDescription = "Copy 2FA code",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
                         }
                     }
@@ -254,6 +503,112 @@ fun AuthenticatorScreen(
             }
         }
     }
+}
+
+@Composable
+private fun CreateFolderDialog(
+    onDismiss: () -> Unit,
+    onCreate: (String) -> Unit
+) {
+    var folderName by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Create 2FA Folder") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Group related 2FA keys (for example: ChatGPT, GitHub, Work).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = folderName,
+                    onValueChange = { folderName = it },
+                    label = { Text("Folder Name") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("create_folder_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onCreate(folderName.trim()) },
+                enabled = folderName.isNotBlank(),
+                modifier = Modifier.testTag("create_folder_confirm")
+            ) {
+                Text("Create")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+private fun MoveToFolderDialog(
+    selectedCount: Int,
+    folders: List<String>,
+    onDismiss: () -> Unit,
+    onSelectFolder: (String) -> Unit
+) {
+    var newFolderName by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Move $selectedCount ${if (selectedCount == 1) "Key" else "Keys"} to Folder") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (folders.isNotEmpty()) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 200.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(folders) { folder ->
+                            FilledTonalButton(
+                                onClick = { onSelectFolder(folder) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(folder)
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                }
+
+                OutlinedTextField(
+                    value = newFolderName,
+                    onValueChange = { newFolderName = it },
+                    label = { Text("Or create new folder") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (newFolderName.isNotBlank()) {
+                    Button(
+                        onClick = { onSelectFolder(newFolderName.trim()) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Move to \"${newFolderName.trim()}\"")
+                    }
+                }
+                TextButton(
+                    onClick = { onSelectFolder("") },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Remove from folder (Unfiled)")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 @Composable
@@ -304,6 +659,8 @@ private fun formatOtpCode(code: String): String {
 
 @Composable
 private fun ManualAuthenticatorDialog(
+    initialFolder: String = "",
+    availableFolders: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onAddManual: (VaultSecretPayload.AuthenticatorAccount) -> Unit,
     onAddUri: (String, (String) -> Unit) -> Unit
@@ -311,6 +668,7 @@ private fun ManualAuthenticatorDialog(
     var issuer by remember { mutableStateOf("") }
     var account by remember { mutableStateOf("") }
     var secret by remember { mutableStateOf("") }
+    var folder by remember { mutableStateOf(initialFolder) }
     var uriOrKeyError by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -326,7 +684,7 @@ private fun ManualAuthenticatorDialog(
                 OutlinedTextField(
                     value = issuer,
                     onValueChange = { issuer = it; uriOrKeyError = null },
-                    label = { Text("Issuer (optional, e.g. GitHub)") },
+                    label = { Text("Issuer (optional, e.g. ChatGPT)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -344,6 +702,24 @@ private fun ManualAuthenticatorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("manual_totp_secret")
                 )
+                OutlinedTextField(
+                    value = folder,
+                    onValueChange = { folder = it },
+                    label = { Text("Folder (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (availableFolders.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(availableFolders) { existing ->
+                            FilterChip(
+                                selected = folder.trim().equals(existing, ignoreCase = true),
+                                onClick = { folder = if (folder.trim().equals(existing, ignoreCase = true)) "" else existing },
+                                label = { Text(existing) }
+                            )
+                        }
+                    }
+                }
                 uriOrKeyError?.let {
                     Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
@@ -364,7 +740,8 @@ private fun ManualAuthenticatorDialog(
                             VaultSecretPayload.AuthenticatorAccount(
                                 accountName = account.trim().ifBlank { issuer.trim() },
                                 issuer = issuer.trim(),
-                                secretBase32 = trimmedSecret.replace(" ", "").replace("-", "").uppercase()
+                                secretBase32 = trimmedSecret.replace(" ", "").replace("-", "").uppercase(),
+                                folderName = folder.trim()
                             )
                         )
                     }

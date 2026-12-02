@@ -176,4 +176,59 @@ class BackupAndSecurityUnitTest {
         assertEquals(1, subdomainMatched.size)
         assertEquals("pw-1", subdomainMatched.first().id)
     }
+
+    @Test
+    fun `authenticator folderName survives backup roundtrip and autofill matches 2fa domain aliases`() {
+        val authChatGpt = DecryptedVaultItem(
+            id = "totp-1",
+            category = VaultCategory.AUTHENTICATOR,
+            title = "ChatGPT",
+            subtitle = "user1@example.test",
+            isFavorite = false,
+            createdAt = 100L,
+            updatedAt = 200L,
+            payload = VaultSecretPayload.AuthenticatorAccount(
+                issuer = "ChatGPT",
+                accountName = "user1@example.test",
+                secretBase32 = "JBSWY3DPEHPK3PXP",
+                folderName = "OpenAI Team"
+            )
+        )
+        val authGithub = DecryptedVaultItem(
+            id = "totp-2",
+            category = VaultCategory.AUTHENTICATOR,
+            title = "GitHub",
+            subtitle = "dev@example.test",
+            isFavorite = false,
+            createdAt = 100L,
+            updatedAt = 200L,
+            payload = VaultSecretPayload.AuthenticatorAccount(
+                issuer = "GitHub",
+                accountName = "dev@example.test",
+                secretBase32 = "JBSWY3DPEHPK3PXQ",
+                folderName = "Work"
+            )
+        )
+
+        val backupBytes = BackupPackageManager.createEncryptedBackup(
+            items = listOf(authChatGpt, authGithub),
+            masterPassword = "FolderBackupPass!1".toCharArray(),
+            kdfMemoryKb = Argon2KdfParams.MIN_MEMORY_KB,
+            kdfIterations = 1
+        )
+        val restored = BackupPackageManager.decryptAndVerifyBackup(
+            rawBytes = backupBytes,
+            masterPassword = "FolderBackupPass!1".toCharArray()
+        )
+        val restoredAuth = restored.items.first().payload as VaultSecretPayload.AuthenticatorAccount
+        assertEquals("OpenAI Team", restoredAuth.folderName)
+
+        val matchedOpenAi = VaultMintAutofillService.filterMatchingAuthenticators(
+            items = restored.items,
+            webDomain = "auth.openai.com",
+            packageName = null
+        )
+        assertEquals(1, matchedOpenAi.size)
+        assertEquals("totp-1", matchedOpenAi.first().id)
+    }
 }
