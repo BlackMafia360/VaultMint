@@ -31,6 +31,7 @@ class VaultSessionManager(
     private var lastActivityMs: Long = 0L
     private var autoLockTimeout: AutoLockTimeout = AutoLockTimeout.ONE_MINUTE
     private var lockOnBackground: Boolean = true
+    private var suppressBackgroundLockUntilMs: Long = 0L
 
     private val _lockState = MutableStateFlow(VaultLockState.LOCKED)
     val lockState: StateFlow<VaultLockState> = _lockState.asStateFlow()
@@ -53,6 +54,7 @@ class VaultSessionManager(
         activeDek = dek.copyOf()
         activeDbKey = dbKey.copyOf()
         activeBackupKey = backupKey?.copyOf()
+        suppressBackgroundLockUntilMs = 0L
         lastActivityMs = elapsedRealtimeProvider()
         _lockState.value = VaultLockState.UNLOCKED
         _unlockEpoch.value += 1L
@@ -67,6 +69,24 @@ class VaultSessionManager(
         }
     }
 
+    fun beginExternalSystemFlow(maxDurationMs: Long = 5 * 60_000L) {
+        if (_lockState.value == VaultLockState.UNLOCKED) {
+            val now = elapsedRealtimeProvider()
+            lastActivityMs = now
+            suppressBackgroundLockUntilMs = now + maxDurationMs
+        }
+    }
+
+    fun endExternalSystemFlow() {
+        suppressBackgroundLockUntilMs = 0L
+        recordUserActivity()
+    }
+
+    fun isExternalSystemFlowActive(): Boolean {
+        return suppressBackgroundLockUntilMs > 0L &&
+            elapsedRealtimeProvider() <= suppressBackgroundLockUntilMs
+    }
+
     fun recordUserActivity() {
         if (_lockState.value == VaultLockState.UNLOCKED) {
             lastActivityMs = elapsedRealtimeProvider()
@@ -74,17 +94,22 @@ class VaultSessionManager(
     }
 
     fun onAppBackgrounded() {
-        if (_lockState.value == VaultLockState.UNLOCKED && lockOnBackground) {
+        if (_lockState.value == VaultLockState.UNLOCKED && lockOnBackground && !isExternalSystemFlowActive()) {
             lock()
         }
     }
 
     fun onAppForegrounded() {
+        if (isExternalSystemFlowActive()) {
+            recordUserActivity()
+            return
+        }
         checkTimeoutExpiration()
     }
 
     fun checkTimeoutExpiration() {
         if (_lockState.value != VaultLockState.UNLOCKED) return
+        if (isExternalSystemFlowActive()) return
         val timeoutSeconds = autoLockTimeout.seconds
         if (timeoutSeconds == 0L || timeoutSeconds > 0L) {
             val elapsedMs = elapsedRealtimeProvider() - lastActivityMs
@@ -128,6 +153,7 @@ class VaultSessionManager(
             while (true) {
                 delay(5_000L)
                 if (_lockState.value != VaultLockState.UNLOCKED) break
+                if (isExternalSystemFlowActive()) continue
                 val elapsed = elapsedRealtimeProvider() - lastActivityMs
                 if (elapsed >= timeoutSeconds * 1000L) {
                     lock()

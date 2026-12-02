@@ -190,8 +190,7 @@ class GoogleDriveBackupClient(private val context: Context) {
                         } else {
                             cont.resume(
                                 DriveAuthOutcome.Failed(
-                                    message = "No OAuth access token returned. Register this app's Package Name and SHA-1 in Google Cloud Console.",
-                                    needsApiConsoleSetup = true
+                                    message = "Google Drive authorization did not return a token. Please try again."
                                 )
                             )
                         }
@@ -228,17 +227,15 @@ class GoogleDriveBackupClient(private val context: Context) {
                 apiCode == 28444
 
         return if (looksUnregistered) {
-            val signing = getAppSigningDetails()
             DriveAuthOutcome.Failed(
-                message = "Google Cloud Android OAuth client not registered for ${signing.packageName} (SHA-1: ${signing.sha1Fingerprint}). Expand 'Google Cloud OAuth Setup' below to copy these values.",
+                message = "Google Drive sign-in is unavailable for this build signature. Please try again later or use Local Encrypted Backup (.vmvault).",
                 needsApiConsoleSetup = true
             )
         } else if (apiCode == CommonStatusCodes.CANCELED) {
             DriveAuthOutcome.Failed("Google Drive sign-in was cancelled.")
         } else {
             DriveAuthOutcome.Failed(
-                message = raw.ifBlank { "Google Drive OAuth authorization failed (code ${apiCode ?: "unknown"})." },
-                needsApiConsoleSetup = apiCode == CommonStatusCodes.INTERNAL_ERROR || apiCode == 16
+                message = raw.ifBlank { "Google Drive sign-in failed (code ${apiCode ?: "unknown"})." }
             )
         }
     }

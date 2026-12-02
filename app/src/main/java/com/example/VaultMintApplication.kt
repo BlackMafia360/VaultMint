@@ -63,7 +63,10 @@ class VaultMintApplication : Application(), DefaultLifecycleObserver {
     override fun onStop(owner: LifecycleOwner) {
         appScope.launch {
             val prefs = container.preferencesStore.securityPreferences.first()
-            if (prefs.lockOnBackground && container.sessionManager.isUnlocked()) {
+            if (prefs.lockOnBackground &&
+                container.sessionManager.isUnlocked() &&
+                !container.sessionManager.isExternalSystemFlowActive()
+            ) {
                 container.vaultRepository.lockVault()
             }
         }

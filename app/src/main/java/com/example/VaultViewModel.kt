@@ -7,7 +7,6 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.example.core.backup.AppSigningDetails
 import com.example.core.backup.BackupPackageManager
 import com.example.core.backup.DriveAuthOutcome
 import com.example.core.backup.DriveBackupWorker
@@ -110,6 +109,8 @@ class VaultViewModel(
 
     private val _pendingRestore = MutableStateFlow<PendingRestoreState?>(null)
     val pendingRestore: StateFlow<PendingRestoreState?> = _pendingRestore.asStateFlow()
+
+    private var lastDriveAccessToken: String? = null
 
     private val allSummaries: StateFlow<List<VaultItemSummary>> =
         container.vaultRepository.observeSummaries()
@@ -217,6 +218,14 @@ class VaultViewModel(
         container.sessionManager.recordUserActivity()
     }
 
+    fun beginExternalSystemFlow() {
+        container.sessionManager.beginExternalSystemFlow()
+    }
+
+    fun endExternalSystemFlow() {
+        container.sessionManager.endExternalSystemFlow()
+    }
+
     fun setSearchQuery(query: String) {
         recordActivity()
         _searchQuery.value = query
@@ -318,6 +327,7 @@ class VaultViewModel(
     }
 
     fun lockVault() {
+        lastDriveAccessToken = null
         container.vaultRepository.lockVault()
     }
 
@@ -534,9 +544,6 @@ class VaultViewModel(
     }
 
     // --- Google Drive Backup ---
-    fun getDriveAppSigningDetails(): AppSigningDetails =
-        container.driveBackupClient.getAppSigningDetails()
-
     suspend fun requestDriveAuthorization(activity: Activity? = null): DriveAuthOutcome {
         val outcome = container.driveBackupClient.requestDriveAuthorization(activity)
         if (outcome is DriveAuthOutcome.Failed) {
@@ -553,9 +560,10 @@ class VaultViewModel(
         viewModelScope.launch {
             when (outcome) {
                 is DriveAuthOutcome.Authorized -> {
+                    lastDriveAccessToken = outcome.accessToken
                     val email = container.driveBackupClient.fetchUserEmail(outcome.accessToken)
                     container.preferencesStore.setDriveConnection(true, email ?: "Google Account")
-                    _statusMessage.value = "Connected Google Drive (appDataFolder scope)."
+                    _statusMessage.value = "Google Drive connected (${email ?: "Google Account"})."
                     refreshDriveBackupHistory(outcome.accessToken)
                 }
                 is DriveAuthOutcome.Failed -> {
@@ -572,14 +580,16 @@ class VaultViewModel(
 
     fun completeDriveConnection(accessToken: String) {
         viewModelScope.launch {
+            lastDriveAccessToken = accessToken
             val email = container.driveBackupClient.fetchUserEmail(accessToken)
             container.preferencesStore.setDriveConnection(true, email ?: "Google Account")
-            _statusMessage.value = "Google Drive connected."
+            _statusMessage.value = "Google Drive connected (${email ?: "Google Account"})."
             refreshDriveBackupHistory(accessToken)
         }
     }
 
     fun disconnectDrive() {
+        lastDriveAccessToken = null
         viewModelScope.launch {
             container.driveBackupClient.clearPendingEncryptedBackup()
             container.preferencesStore.setDriveConnection(false, null)
@@ -588,7 +598,7 @@ class VaultViewModel(
         }
     }
 
-    fun uploadEncryptedDriveBackup(masterPassword: String) {
+    fun uploadEncryptedDriveBackup(masterPassword: String, activity: Activity? = null) {
         _isBusy.value = true
         viewModelScope.launch {
             try {
@@ -601,10 +611,45 @@ class VaultViewModel(
                 val encryptedBytes = withContext(Dispatchers.Default) {
                     BackupPackageManager.createEncryptedBackup(items, masterPassword.toCharArray())
                 }
+                val envelope = BackupPackageManager.validateEnvelopeFormat(encryptedBytes)
                 container.driveBackupClient.stagePendingEncryptedBackup(encryptedBytes)
+                container.preferencesStore.updateBackupSyncStatus(BackupSyncState.SYNCING)
+
+                val token = lastDriveAccessToken ?: when (
+                    val auth = container.driveBackupClient.requestDriveAuthorization(activity)
+                ) {
+                    is DriveAuthOutcome.Authorized -> {
+                        lastDriveAccessToken = auth.accessToken
+                        auth.accessToken
+                    }
+                    else -> null
+                }
+
+                if (token != null) {
+                    val uploadResult = container.driveBackupClient.uploadEncryptedSnapshot(
+                        accessToken = token,
+                        encryptedBytes = encryptedBytes,
+                        versionTag = envelope.backupId
+                    )
+                    if (uploadResult.isSuccess) {
+                        val uploaded = uploadResult.getOrThrow()
+                        container.driveBackupClient.clearPendingEncryptedBackup()
+                        container.preferencesStore.updateBackupSyncStatus(
+                            syncState = BackupSyncState.SYNCED,
+                            timestamp = System.currentTimeMillis(),
+                            versionId = uploaded.id
+                        )
+                        _statusMessage.value = "Encrypted backup uploaded to Google Drive."
+                        refreshDriveBackupHistory(token)
+                        return@launch
+                    } else {
+                        lastDriveAccessToken = null
+                    }
+                }
+
                 container.preferencesStore.updateBackupSyncStatus(BackupSyncState.QUEUED_OFFLINE)
                 DriveBackupWorker.enqueueUpload(appContext)
-                _statusMessage.value = "Encrypted snapshot staged and queued for Google Drive."
+                _statusMessage.value = "Encrypted snapshot queued for Google Drive upload."
             } catch (e: Exception) {
                 _statusMessage.value = e.localizedMessage ?: "Failed to stage Drive backup."
             } finally {
@@ -615,26 +660,41 @@ class VaultViewModel(
 
     fun refreshDriveBackupHistory(existingToken: String? = null) {
         viewModelScope.launch {
-            val token = existingToken ?: when (val auth = container.driveBackupClient.requestDriveAuthorization()) {
-                is DriveAuthOutcome.Authorized -> auth.accessToken
+            val token = existingToken ?: lastDriveAccessToken ?: when (
+                val auth = container.driveBackupClient.requestDriveAuthorization()
+            ) {
+                is DriveAuthOutcome.Authorized -> {
+                    lastDriveAccessToken = auth.accessToken
+                    auth.accessToken
+                }
                 else -> return@launch
             }
             container.driveBackupClient.listBackups(token)
                 .onSuccess { _driveHistory.value = it }
-                .onFailure { _statusMessage.value = it.localizedMessage }
+                .onFailure { err ->
+                    lastDriveAccessToken = null
+                    _statusMessage.value = err.localizedMessage
+                }
         }
     }
 
-    fun downloadDriveBackupForRestore(fileId: String, fileName: String) {
+    fun downloadDriveBackupForRestore(fileId: String, fileName: String, activity: Activity? = null) {
         _isBusy.value = true
         viewModelScope.launch {
             try {
-                val auth = container.driveBackupClient.requestDriveAuthorization()
-                if (auth !is DriveAuthOutcome.Authorized) {
-                    _statusMessage.value = "Authorize Google Drive to download backup."
-                    return@launch
+                val token = lastDriveAccessToken ?: when (
+                    val auth = container.driveBackupClient.requestDriveAuthorization(activity)
+                ) {
+                    is DriveAuthOutcome.Authorized -> {
+                        lastDriveAccessToken = auth.accessToken
+                        auth.accessToken
+                    }
+                    else -> {
+                        _statusMessage.value = "Authorize Google Drive to download backup."
+                        return@launch
+                    }
                 }
-                container.driveBackupClient.downloadBackup(auth.accessToken, fileId)
+                container.driveBackupClient.downloadBackup(token, fileId)
                     .onSuccess { bytes ->
                         BackupPackageManager.validateEnvelopeFormat(bytes)
                         _pendingRestore.value = PendingRestoreState(
@@ -643,6 +703,7 @@ class VaultViewModel(
                         )
                     }
                     .onFailure {
+                        lastDriveAccessToken = null
                         _statusMessage.value = it.localizedMessage ?: "Drive download failed."
                     }
             } catch (e: Exception) {

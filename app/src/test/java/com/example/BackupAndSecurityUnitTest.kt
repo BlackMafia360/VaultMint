@@ -113,6 +113,11 @@ class BackupAndSecurityUnitTest {
 
         session.openSession(key, key)
         assertTrue(session.isUnlocked())
+        session.beginExternalSystemFlow()
+        session.onAppBackgrounded()
+        assertTrue("Vault must remain unlocked during OAuth consent or file picker", session.isUnlocked())
+        session.endExternalSystemFlow()
+
         session.onAppBackgrounded()
         assertFalse(session.isUnlocked())
     }
