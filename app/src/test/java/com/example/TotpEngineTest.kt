@@ -59,6 +59,17 @@ class TotpEngineTest {
     }
 
     @Test
+    fun `otpauth uri parser handles unencoded spaces plus aliases and hyphenated values`() {
+        val parsed = OtpAuthUriParser.parse(
+            "otpauth://totp/My Service:alice+work@example.com?secret=jbsw-y3dp-ehpk-3pxp&issuer=My Service&algorithm=SHA-256"
+        )
+        assertEquals("My Service", parsed.issuer)
+        assertEquals("alice+work@example.com", parsed.accountName)
+        assertEquals("JBSWY3DPEHPK3PXP", parsed.secretBase32)
+        assertEquals(TotpAlgorithm.SHA256, parsed.algorithm)
+    }
+
+    @Test
     fun `rejects invalid base32 secrets and non-totp uris`() {
         assertThrows(IllegalArgumentException::class.java) {
             Base32Codec.decode("INVALID!1890")

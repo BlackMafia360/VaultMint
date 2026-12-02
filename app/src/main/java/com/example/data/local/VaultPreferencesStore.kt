@@ -69,6 +69,8 @@ class VaultPreferencesStore(private val context: Context) {
         val LAST_BACKUP_TS = longPreferencesKey("last_backup_ts")
         val LAST_BACKUP_VERSION_ID = stringPreferencesKey("last_backup_version_id")
         val LAST_BACKUP_ERROR = stringPreferencesKey("last_backup_error")
+        val LAST_RESTORE_TS = longPreferencesKey("last_restore_ts")
+        val LAST_RESTORE_ITEM_COUNT = intPreferencesKey("last_restore_item_count")
     }
 
     val securityPreferences: Flow<AppSecurityPreferences> = context.vaultDataStore.data.map { prefs ->
@@ -102,7 +104,9 @@ class VaultPreferencesStore(private val context: Context) {
             syncState = state,
             lastSuccessTimestamp = prefs[Keys.LAST_BACKUP_TS],
             lastVersionId = prefs[Keys.LAST_BACKUP_VERSION_ID],
-            lastErrorMessage = prefs[Keys.LAST_BACKUP_ERROR]
+            lastErrorMessage = prefs[Keys.LAST_BACKUP_ERROR],
+            lastRestoreTimestamp = prefs[Keys.LAST_RESTORE_TS],
+            lastRestoreItemCount = prefs[Keys.LAST_RESTORE_ITEM_COUNT]
         )
     }
 
@@ -226,6 +230,16 @@ class VaultPreferencesStore(private val context: Context) {
             } else {
                 prefs.remove(Keys.LAST_BACKUP_ERROR)
             }
+        }
+    }
+
+    suspend fun updateLastRestoreInfo(
+        timestamp: Long,
+        itemCount: Int
+    ) {
+        context.vaultDataStore.edit { prefs ->
+            prefs[Keys.LAST_RESTORE_TS] = timestamp
+            prefs[Keys.LAST_RESTORE_ITEM_COUNT] = itemCount
         }
     }
 }

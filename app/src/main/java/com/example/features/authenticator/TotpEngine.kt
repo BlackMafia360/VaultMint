@@ -120,26 +120,34 @@ object OtpAuthUriParser {
 
     fun parse(rawUri: String): VaultSecretPayload.AuthenticatorAccount {
         val trimmed = rawUri.trim()
-        val uri = URI.create(trimmed)
-        require(uri.scheme.equals("otpauth", ignoreCase = true)) {
+        require(trimmed.startsWith("otpauth://", ignoreCase = true)) {
             "URI must begin with otpauth://"
         }
-        require(uri.host.equals("totp", ignoreCase = true)) {
+        val withoutScheme = trimmed.substring("otpauth://".length)
+        val qIdx = withoutScheme.indexOf('?')
+        val authorityAndPath = if (qIdx >= 0) withoutScheme.substring(0, qIdx) else withoutScheme
+        val rawQuery = if (qIdx >= 0) withoutScheme.substring(qIdx + 1) else ""
+
+        val slashIdx = authorityAndPath.indexOf('/')
+        val typeHost = if (slashIdx >= 0) authorityAndPath.substring(0, slashIdx) else authorityAndPath
+        val rawLabel = if (slashIdx >= 0) authorityAndPath.substring(slashIdx + 1) else ""
+
+        require(typeHost.equals("totp", ignoreCase = true)) {
             "Only TOTP authenticator accounts are supported"
         }
 
-        val params = parseQueryParams(uri.rawQuery.orEmpty())
+        val params = parseQueryParams(rawQuery)
 
         val secret = params["secret"]
             ?.trim()
             ?.replace(" ", "")
+            ?.replace("-", "")
             ?.uppercase(Locale.US)
             ?: throw IllegalArgumentException("Missing TOTP secret parameter")
 
         Base32Codec.decode(secret)
 
-        val rawLabel = uri.rawPath?.trimStart('/').orEmpty()
-        val decodedLabel = URLDecoder.decode(rawLabel, StandardCharsets.UTF_8.name())
+        val decodedLabel = percentDecodePath(rawLabel)
         val labelParts = decodedLabel.split(":", limit = 2)
         val labelIssuer = if (labelParts.size == 2) labelParts[0].trim() else ""
         val accountName = if (labelParts.size == 2) labelParts[1].trim() else decodedLabel.trim()
@@ -148,7 +156,7 @@ object OtpAuthUriParser {
         val issuer = queryIssuer.ifBlank { labelIssuer }
         val finalAccount = accountName.ifBlank { issuer.ifBlank { "Authenticator Account" } }
 
-        val algorithm = when (params["algorithm"]?.uppercase(Locale.US)) {
+        val algorithm = when (params["algorithm"]?.replace("-", "")?.uppercase(Locale.US)) {
             null, "", "SHA1" -> TotpAlgorithm.SHA1
             "SHA256" -> TotpAlgorithm.SHA256
             "SHA512" -> TotpAlgorithm.SHA512
@@ -171,6 +179,12 @@ object OtpAuthUriParser {
         )
     }
 
+    private fun percentDecodePath(input: String): String {
+        if (!input.contains('%')) return input
+        // Preserve literal '+' in email labels (e.g. alice+dev@gmail.com) by encoding '+' before URLDecoder
+        return URLDecoder.decode(input.replace("+", "%2B"), StandardCharsets.UTF_8.name())
+    }
+
     private fun parseQueryParams(rawQuery: String): Map<String, String> {
         if (rawQuery.isBlank()) return emptyMap()
         return rawQuery.split("&")
@@ -179,6 +193,7 @@ object OtpAuthUriParser {
                 if (idx <= 0) null
                 else {
                     val key = URLDecoder.decode(pair.substring(0, idx), StandardCharsets.UTF_8.name())
+                        .lowercase(Locale.US)
                     val value = URLDecoder.decode(pair.substring(idx + 1), StandardCharsets.UTF_8.name())
                     key to value
                 }

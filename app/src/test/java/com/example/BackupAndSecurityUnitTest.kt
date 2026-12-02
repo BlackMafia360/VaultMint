@@ -171,5 +171,9 @@ class BackupAndSecurityUnitTest {
         val matched = VaultMintAutofillService.filterMatchingAccounts(items, "mail.example.test", null)
         assertEquals(1, matched.size)
         assertEquals("pw-1", matched.first().id)
+
+        val subdomainMatched = VaultMintAutofillService.filterMatchingAccounts(items, "accounts.example.test", null)
+        assertEquals(1, subdomainMatched.size)
+        assertEquals("pw-1", subdomainMatched.first().id)
     }
 }

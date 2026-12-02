@@ -225,12 +225,16 @@ class VaultMintAutofillService : AutofillService() {
     }
 
     companion object {
+        private val GENERIC_SUBDOMAINS = setOf("www", "m", "login", "auth", "accounts", "sso", "id", "app")
+
         fun filterMatchingAccounts(
             items: List<DecryptedVaultItem>,
             webDomain: String?,
             packageName: String?
         ): List<DecryptedVaultItem> {
-            val domainNeedle = webDomain?.lowercase()?.removePrefix("www.").orEmpty()
+            val domainNeedle = webDomain?.lowercase()?.removePrefix("www.")?.trim().orEmpty()
+            val needleLabels = domainNeedle.split('.')
+                .filter { it.length >= 3 && it !in GENERIC_SUBDOMAINS && it !in setOf("com", "org", "net", "io", "co", "app", "test") }
             val pkgTokens = packageName?.lowercase()?.split('.')
                 ?.filter { it.length >= 3 && it !in setOf("com", "org", "net", "app", "android") }
                 .orEmpty()
@@ -238,16 +242,32 @@ class VaultMintAutofillService : AutofillService() {
             return items.filter { item ->
                 val account = item.payload as? VaultSecretPayload.PasswordAccount ?: return@filter false
                 if (domainNeedle.isBlank() && pkgTokens.isEmpty()) return@filter false
-                val serviceLower = account.serviceName.lowercase()
-                val urlLower = account.websiteUrl.lowercase()
+                val serviceLower = account.serviceName.lowercase().trim()
+                val storedHost = extractHost(account.websiteUrl)
 
-                val domainMatch = domainNeedle.isNotBlank() &&
-                    (urlLower.contains(domainNeedle) || serviceLower.contains(domainNeedle.substringBefore('.')))
+                val domainMatch = domainNeedle.isNotBlank() && (
+                    (storedHost.isNotBlank() && (
+                        domainNeedle == storedHost ||
+                            domainNeedle.endsWith(".$storedHost") ||
+                            storedHost.endsWith(".$domainNeedle")
+                        )) ||
+                        (serviceLower.isNotBlank() && needleLabels.any { label ->
+                            serviceLower.contains(label)
+                        })
+                    )
                 val pkgMatch = pkgTokens.any { token ->
-                    serviceLower.contains(token) || urlLower.contains(token)
+                    serviceLower.contains(token) || storedHost.contains(token)
                 }
                 domainMatch || pkgMatch
             }
+        }
+
+        private fun extractHost(rawUrl: String): String {
+            val cleaned = rawUrl.trim().lowercase()
+            if (cleaned.isBlank()) return ""
+            val noScheme = cleaned.substringAfter("://", cleaned)
+            val hostPort = noScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+            return hostPort.substringBefore(':').removePrefix("www.")
         }
     }
 }

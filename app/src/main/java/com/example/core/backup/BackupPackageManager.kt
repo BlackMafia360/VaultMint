@@ -62,26 +62,10 @@ object BackupPackageManager {
         kdfMemoryKb: Int = Argon2KdfParams.DEFAULT_MEMORY_KB,
         kdfIterations: Int = Argon2KdfParams.DEFAULT_ITERATIONS
     ): ByteArray {
-        val backupId = UUID.randomUUID().toString()
-        val createdAt = System.currentTimeMillis()
         val kdfParams = VaultCryptoEngine.createKdfParams(
             memoryKb = kdfMemoryKb,
             iterations = kdfIterations
         )
-
-        val records = items.map { item ->
-            BackupItemRecord(
-                id = item.id,
-                category = item.category,
-                isFavorite = item.isFavorite,
-                createdAt = item.createdAt,
-                updatedAt = item.updatedAt,
-                payload = item.payload
-            )
-        }
-        val payloadBytes = json.encodeToString(VaultBackupPayload(records))
-            .toByteArray(StandardCharsets.UTF_8)
-
         val key = VaultCryptoEngine.deriveKeyArgon2id(masterPassword, kdfParams)
         return try {
             createEncryptedBackupWithDerivedKey(

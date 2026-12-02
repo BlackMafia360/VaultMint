@@ -1,11 +1,15 @@
 package com.example.features.authenticator
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
@@ -26,11 +30,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.FlashOff
+import androidx.compose.material.icons.outlined.FlashOn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -40,6 +47,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +57,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
@@ -56,26 +66,55 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QrScannerScreen(
+    onBeginExternalFlow: () -> Unit = {},
+    onEndExternalFlow: () -> Unit = {},
     onQrScanned: (String, (Boolean, String) -> Unit) -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
     var hasCameraPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
                 PackageManager.PERMISSION_GRANTED
         )
     }
+    var permissionRequested by remember { mutableStateOf(false) }
     var scanError by remember { mutableStateOf<String?>(null) }
-    var handledScan by remember { mutableStateOf(false) }
+    var torchEnabled by remember { mutableStateOf(false) }
+    var hasFlashUnit by remember { mutableStateOf(false) }
+    var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    val scanInFlight = remember { AtomicBoolean(false) }
+
+    // Refresh permission state when returning from OS App Settings
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                onEndExternalFlow()
+                hasCameraPermission =
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                        PackageManager.PERMISSION_GRANTED
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-        onResult = { granted -> hasCameraPermission = granted }
+        onResult = { granted ->
+            onEndExternalFlow()
+            permissionRequested = true
+            hasCameraPermission = granted
+        }
     )
 
     Scaffold(
@@ -85,6 +124,22 @@ fun QrScannerScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    if (hasCameraPermission && hasFlashUnit) {
+                        IconButton(
+                            onClick = {
+                                val next = !torchEnabled
+                                torchEnabled = next
+                                boundCamera?.cameraControl?.enableTorch(next)
+                            }
+                        ) {
+                            Icon(
+                                imageVector = if (torchEnabled) Icons.Outlined.FlashOn else Icons.Outlined.FlashOff,
+                                contentDescription = if (torchEnabled) "Turn off flashlight" else "Turn on flashlight"
+                            )
+                        }
                     }
                 }
             )
@@ -116,24 +171,51 @@ fun QrScannerScreen(
                         textAlign = TextAlign.Center
                     )
                     Spacer(Modifier.height(20.dp))
-                    Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
+                    Button(
+                        onClick = {
+                            onBeginExternalFlow()
+                            permissionLauncher.launch(Manifest.permission.CAMERA)
+                        }
+                    ) {
                         Text(stringResource(R.string.auth_grant_camera))
+                    }
+                    if (permissionRequested) {
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = {
+                                onBeginExternalFlow()
+                                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = Uri.fromParts("package", context.packageName, null)
+                                }
+                                runCatching { context.startActivity(intent) }
+                            }
+                        ) {
+                            Text("Open App Settings")
+                        }
                     }
                 }
             } else {
                 LocalCameraQrPreview(
-                    onBarcodeValue = { raw ->
-                        if (!handledScan && raw.startsWith("otpauth://", ignoreCase = true)) {
-                            handledScan = true
-                            onQrScanned(raw) { ok, msg ->
-                                if (ok) {
-                                    onBack()
-                                } else {
-                                    scanError = msg
-                                    handledScan = false
+                    onCameraBound = { camera ->
+                        boundCamera = camera
+                        hasFlashUnit = camera.cameraInfo.hasFlashUnit()
+                    },
+                    onBarcodesDetected = { values ->
+                        if (scanInFlight.get()) return@LocalCameraQrPreview
+                        val otpUri = values.firstOrNull { it.startsWith("otpauth://", ignoreCase = true) }
+                        if (otpUri != null) {
+                            if (scanInFlight.compareAndSet(false, true)) {
+                                scanError = null
+                                onQrScanned(otpUri) { ok, msg ->
+                                    if (ok) {
+                                        onBack()
+                                    } else {
+                                        scanError = msg
+                                        scanInFlight.set(false)
+                                    }
                                 }
                             }
-                        } else if (!handledScan) {
+                        } else if (values.isNotEmpty()) {
                             scanError = "QR code is not an otpauth:// authenticator secret."
                         }
                     }
@@ -170,10 +252,12 @@ fun QrScannerScreen(
 @OptIn(ExperimentalGetImage::class)
 @Composable
 private fun LocalCameraQrPreview(
-    onBarcodeValue: (String) -> Unit
+    onCameraBound: (Camera) -> Unit,
+    onBarcodesDetected: (List<String>) -> Unit
 ) {
-    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val currentOnBarcodes by rememberUpdatedState(onBarcodesDetected)
+    val currentOnCameraBound by rememberUpdatedState(onCameraBound)
     val executor = remember { Executors.newSingleThreadExecutor() }
     val scanner = remember {
         val options = BarcodeScannerOptions.Builder()
@@ -217,7 +301,10 @@ private fun LocalCameraQrPreview(
                                 )
                                 scanner.process(image)
                                     .addOnSuccessListener { barcodes ->
-                                        barcodes.firstOrNull()?.rawValue?.let(onBarcodeValue)
+                                        val values = barcodes.mapNotNull { it.rawValue?.trim() }
+                                        if (values.isNotEmpty()) {
+                                            currentOnBarcodes(values)
+                                        }
                                     }
                                     .addOnCompleteListener {
                                         imageProxy.close()
@@ -229,12 +316,13 @@ private fun LocalCameraQrPreview(
                     }
                 runCatching {
                     cameraProvider.unbindAll()
-                    cameraProvider.bindToLifecycle(
+                    val camera = cameraProvider.bindToLifecycle(
                         lifecycleOwner,
                         CameraSelector.DEFAULT_BACK_CAMERA,
                         preview,
                         analysis
                     )
+                    currentOnCameraBound(camera)
                 }
             }, ContextCompat.getMainExecutor(ctx))
             previewView

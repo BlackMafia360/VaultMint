@@ -159,5 +159,7 @@ data class VaultBackupStatus(
     val syncState: BackupSyncState = BackupSyncState.NOT_CONNECTED,
     val lastSuccessTimestamp: Long? = null,
     val lastVersionId: String? = null,
-    val lastErrorMessage: String? = null
+    val lastErrorMessage: String? = null,
+    val lastRestoreTimestamp: Long? = null,
+    val lastRestoreItemCount: Int? = null
 )

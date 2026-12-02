@@ -162,21 +162,6 @@ private fun UnlockedVaultShell(
         }
     }
 
-    val securityPrefs by viewModel.securityPrefs.collectAsStateWithLifecycle()
-    val backupStatus by viewModel.backupStatus.collectAsStateWithLifecycle()
-    val metrics by viewModel.dashboardMetrics.collectAsStateWithLifecycle()
-    val favorites by viewModel.favoriteSummaries.collectAsStateWithLifecycle()
-    val recentItems by viewModel.recentSummaries.collectAsStateWithLifecycle()
-    val filteredSummaries by viewModel.filteredSummaries.collectAsStateWithLifecycle()
-    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-    val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
-    val favoritesOnly by viewModel.favoritesOnly.collectAsStateWithLifecycle()
-    val authenticatorItems by viewModel.authenticatorLiveItems.collectAsStateWithLifecycle()
-    val biometricCapability by viewModel.biometricCapability.collectAsStateWithLifecycle()
-    val driveHistory by viewModel.driveHistory.collectAsStateWithLifecycle()
-    val pendingRestore by viewModel.pendingRestore.collectAsStateWithLifecycle()
-    val unlockEpoch by container.sessionManager.unlockEpoch.collectAsStateWithLifecycle()
-
     val isTopLevel = currentDestination?.let { dest ->
         dest.hasRoute<HomeRoute>() ||
             dest.hasRoute<VaultRoute>() ||
@@ -208,7 +193,7 @@ private fun UnlockedVaultShell(
                 if (showFab) {
                     FloatingActionButton(
                         onClick = {
-                            val defaultCat = selectedCategory ?: VaultCategory.PASSWORD
+                            val defaultCat = viewModel.defaultAddCategory()
                             navController.navigate(ItemEditorRoute(initialCategoryName = defaultCat.name))
                         },
                         containerColor = MaterialTheme.colorScheme.primary,
@@ -276,6 +261,12 @@ private fun UnlockedVaultShell(
                     modifier = Modifier.weight(1f)
                 ) {
                     composable<HomeRoute> {
+                        val metrics by viewModel.dashboardMetrics.collectAsStateWithLifecycle()
+                        val favorites by viewModel.favoriteSummaries.collectAsStateWithLifecycle()
+                        val recentItems by viewModel.recentSummaries.collectAsStateWithLifecycle()
+                        val securityPrefs by viewModel.securityPrefs.collectAsStateWithLifecycle()
+                        val backupStatus by viewModel.backupStatus.collectAsStateWithLifecycle()
+
                         HomeDashboardScreen(
                             metrics = metrics,
                             favorites = favorites,
@@ -292,6 +283,11 @@ private fun UnlockedVaultShell(
                     }
 
                     composable<VaultRoute> {
+                        val filteredSummaries by viewModel.filteredSummaries.collectAsStateWithLifecycle()
+                        val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+                        val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
+                        val favoritesOnly by viewModel.favoritesOnly.collectAsStateWithLifecycle()
+
                         VaultListScreen(
                             items = filteredSummaries,
                             searchQuery = searchQuery,
@@ -306,8 +302,10 @@ private fun UnlockedVaultShell(
                     }
 
                     composable<AuthenticatorRoute> {
+                        val authenticatorAccounts by viewModel.authenticatorAccounts.collectAsStateWithLifecycle()
+
                         AuthenticatorScreen(
-                            items = authenticatorItems,
+                            accounts = authenticatorAccounts,
                             onScanQr = { navController.navigate(QrScannerRoute) },
                             onAddManualAccount = { account ->
                                 viewModel.saveItem(null, account, isFavorite = false)
@@ -319,6 +317,12 @@ private fun UnlockedVaultShell(
                     }
 
                     composable<SettingsRoute> {
+                        val securityPrefs by viewModel.securityPrefs.collectAsStateWithLifecycle()
+                        val biometricCapability by viewModel.biometricCapability.collectAsStateWithLifecycle()
+                        val backupStatus by viewModel.backupStatus.collectAsStateWithLifecycle()
+                        val driveHistory by viewModel.driveHistory.collectAsStateWithLifecycle()
+                        val pendingRestore by viewModel.pendingRestore.collectAsStateWithLifecycle()
+
                         SettingsScreen(
                             container = container,
                             prefs = securityPrefs,
@@ -346,7 +350,8 @@ private fun UnlockedVaultShell(
                             onDriveConnectedDirect = viewModel::completeDriveConnection,
                             onDisconnectDrive = viewModel::disconnectDrive,
                             onUploadDriveBackup = viewModel::uploadEncryptedDriveBackup,
-                            onRefreshDriveHistory = { viewModel.refreshDriveBackupHistory() },
+                            onRestoreLatestDriveBackup = viewModel::restoreLatestDriveBackup,
+                            onRefreshDriveHistory = { viewModel.refreshDriveBackupHistory(quiet = true) },
                             onDownloadDriveBackup = viewModel::downloadDriveBackupForRestore,
                             onShowMessage = viewModel::showMessage
                         )
@@ -354,6 +359,10 @@ private fun UnlockedVaultShell(
 
                     composable<ItemDetailRoute> { entry ->
                         val args = entry.toRoute<ItemDetailRoute>()
+                        val securityPrefs by viewModel.securityPrefs.collectAsStateWithLifecycle()
+                        val biometricCapability by viewModel.biometricCapability.collectAsStateWithLifecycle()
+                        val unlockEpoch by viewModel.unlockEpoch.collectAsStateWithLifecycle()
+
                         VaultItemDetailScreen(
                             itemId = args.itemId,
                             container = container,
@@ -404,6 +413,8 @@ private fun UnlockedVaultShell(
 
                     composable<QrScannerRoute> {
                         QrScannerScreen(
+                            onBeginExternalFlow = viewModel::beginExternalSystemFlow,
+                            onEndExternalFlow = viewModel::endExternalSystemFlow,
                             onQrScanned = viewModel::addAuthenticatorFromUri,
                             onBack = { navController.popBackStack() }
                         )

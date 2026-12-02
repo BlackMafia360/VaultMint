@@ -1,6 +1,8 @@
 package com.example.features.authenticator
 
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,11 +32,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -45,15 +47,25 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.AuthenticatorLiveItem
+import com.example.CachedAuthenticatorAccount
 import com.example.R
 import com.example.data.models.VaultSecretPayload
 import com.example.ui.components.VaultCard
 import com.example.ui.theme.MonoCodeStyle
+import kotlinx.coroutines.delay
+
+data class AuthenticatorLiveItem(
+    val id: String,
+    val title: String,
+    val accountName: String,
+    val issuer: String,
+    val isFavorite: Boolean,
+    val codeResult: TotpCodeResult
+)
 
 @Composable
 fun AuthenticatorScreen(
-    items: List<AuthenticatorLiveItem>,
+    accounts: List<CachedAuthenticatorAccount>,
     onScanQr: () -> Unit,
     onAddManualAccount: (VaultSecretPayload.AuthenticatorAccount) -> Unit,
     onAddFromUri: (String, (Boolean, String) -> Unit) -> Unit,
@@ -61,6 +73,39 @@ fun AuthenticatorScreen(
     onOpenAccount: (String) -> Unit
 ) {
     var showManualDialog by remember { mutableStateOf(false) }
+
+    // Run TOTP clock strictly while AuthenticatorScreen is composed, aligned to whole seconds
+    val nowMillis by produceState(initialValue = System.currentTimeMillis()) {
+        while (true) {
+            val now = System.currentTimeMillis()
+            value = now
+            val nextBoundaryDelay = 1000L - (now % 1000L)
+            delay(nextBoundaryDelay.coerceIn(50L, 1000L))
+        }
+    }
+
+    val liveItems = remember(accounts, nowMillis) {
+        accounts.mapNotNull { account ->
+            val codeResult = runCatching {
+                TotpEngine.generateCode(
+                    secretBase32 = account.secretBase32,
+                    timeMillis = nowMillis,
+                    periodSeconds = account.periodSeconds,
+                    digits = account.digits,
+                    algorithm = account.algorithm
+                )
+            }.getOrNull() ?: return@mapNotNull null
+
+            AuthenticatorLiveItem(
+                id = account.id,
+                title = account.title,
+                accountName = account.accountName,
+                issuer = account.issuer,
+                isFavorite = account.isFavorite,
+                codeResult = codeResult
+            )
+        }
+    }
 
     if (showManualDialog) {
         ManualAuthenticatorDialog(
@@ -108,7 +153,7 @@ fun AuthenticatorScreen(
             }
         }
 
-        if (items.isEmpty()) {
+        if (liveItems.isEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -137,9 +182,10 @@ fun AuthenticatorScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(items, key = { it.id }) { item ->
+                items(liveItems, key = { it.id }) { item ->
                     val animatedProgress by animateFloatAsState(
                         targetValue = item.codeResult.progressFraction,
+                        animationSpec = tween(durationMillis = 300, easing = LinearEasing),
                         label = "totp_progress"
                     )
                     val isExpiring = item.codeResult.remainingSeconds <= 5
@@ -318,7 +364,7 @@ private fun ManualAuthenticatorDialog(
                             VaultSecretPayload.AuthenticatorAccount(
                                 accountName = account.trim().ifBlank { issuer.trim() },
                                 issuer = issuer.trim(),
-                                secretBase32 = trimmedSecret.replace(" ", "").uppercase()
+                                secretBase32 = trimmedSecret.replace(" ", "").replace("-", "").uppercase()
                             )
                         )
                     }

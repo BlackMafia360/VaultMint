@@ -7,6 +7,7 @@ import android.os.Build
 import android.provider.Settings
 import android.view.autofill.AutofillManager
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -16,10 +17,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Fingerprint
@@ -28,21 +34,23 @@ import androidx.compose.material.icons.outlined.LockReset
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Password
 import androidx.compose.material.icons.outlined.PrivacyTip
-import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +72,7 @@ import com.example.core.biometric.BiometricCapability
 import com.example.data.local.AppSecurityPreferences
 import com.example.data.models.AutoLockTimeout
 import com.example.data.models.BackupHistoryEntry
+import com.example.data.models.BackupSyncState
 import com.example.data.models.ClipboardTimeout
 import com.example.data.models.ThemeMode
 import com.example.data.models.VaultBackupStatus
@@ -101,9 +110,10 @@ fun SettingsScreen(
     onDriveConsentResult: (Intent?) -> Unit,
     onDriveConnectedDirect: (String) -> Unit,
     onDisconnectDrive: () -> Unit,
-    onUploadDriveBackup: (String, Activity?) -> Unit,
+    onUploadDriveBackup: (String, Activity?, (IntentSenderRequest) -> Unit) -> Unit,
+    onRestoreLatestDriveBackup: (Activity?, (IntentSenderRequest) -> Unit) -> Unit,
     onRefreshDriveHistory: () -> Unit,
-    onDownloadDriveBackup: (String, String, Activity?) -> Unit,
+    onDownloadDriveBackup: (String, String, Activity?, (IntentSenderRequest) -> Unit) -> Unit,
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -112,8 +122,15 @@ fun SettingsScreen(
     var showChangePasswordDialog by remember { mutableStateOf(false) }
     var showLicensesDialog by remember { mutableStateOf(false) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
+    var showBackupVersionsDialog by remember { mutableStateOf(false) }
     var pendingExportUri by remember { mutableStateOf<Uri?>(null) }
     var showDriveBackupPasswordPrompt by remember { mutableStateOf(false) }
+
+    LaunchedEffect(backupStatus.driveConnected) {
+        if (backupStatus.driveConnected) {
+            onRefreshDriveHistory()
+        }
+    }
 
     val createExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -140,6 +157,11 @@ fun SettingsScreen(
         onDriveConsentResult(result.data)
     }
 
+    val launchConsentSheet: (IntentSenderRequest) -> Unit = { req ->
+        onBeginExternalFlow()
+        driveConsentLauncher.launch(req)
+    }
+
     pendingExportUri?.let { targetUri ->
         MasterPasswordPromptDialog(
             title = "Encrypt Portable Backup",
@@ -161,7 +183,7 @@ fun SettingsScreen(
             onDismiss = { showDriveBackupPasswordPrompt = false },
             onConfirm = { pw ->
                 showDriveBackupPasswordPrompt = false
-                onUploadDriveBackup(pw, context as? Activity)
+                onUploadDriveBackup(pw, context as? Activity, launchConsentSheet)
             }
         )
     }
@@ -185,6 +207,60 @@ fun SettingsScreen(
                 onConfirmRestore = onConfirmPendingRestore
             )
         }
+    }
+
+    if (showBackupVersionsDialog) {
+        AlertDialog(
+            onDismissRequest = { showBackupVersionsDialog = false },
+            title = { Text("Saved Cloud Snapshots") },
+            text = {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(driveHistory, key = { it.fileId }) { entry ->
+                        val dateText = if (entry.modifiedTimeMillis > 0L) {
+                            DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+                                .format(Date(entry.modifiedTimeMillis))
+                        } else {
+                            entry.fileName
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(dateText, style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    text = "${entry.sizeBytes} bytes encrypted",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    showBackupVersionsDialog = false
+                                    onDownloadDriveBackup(
+                                        entry.fileId,
+                                        dateText,
+                                        context as? Activity,
+                                        launchConsentSheet
+                                    )
+                                }
+                            ) {
+                                Text("Restore")
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBackupVersionsDialog = false }) { Text("Close") }
+            }
+        )
     }
 
     if (showChangePasswordDialog) {
@@ -452,108 +528,146 @@ fun SettingsScreen(
                 Spacer(Modifier.height(4.dp))
                 Text(
                     if (backupStatus.driveConnected) {
-                        "Connected: ${backupStatus.accountEmail ?: "Google Account"} (${backupStatus.syncState.name})"
+                        "Connected: ${backupStatus.accountEmail ?: "Google Account"}"
                     } else {
                         "Store end-to-end encrypted snapshots privately in your Google Drive app folder."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                if (backupStatus.driveConnected) {
+                    Spacer(Modifier.height(10.dp))
+                    val latestTimeMs = backupStatus.lastSuccessTimestamp
+                        ?: driveHistory.firstOrNull()?.modifiedTimeMillis
+                    val formattedBackupTime = latestTimeMs?.takeIf { it > 0L }?.let {
+                        DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it))
+                    }
+                    val backupSummaryText = when (backupStatus.syncState) {
+                        BackupSyncState.SYNCED -> if (formattedBackupTime != null) {
+                            "Backup complete • $formattedBackupTime"
+                        } else {
+                            "Backup complete"
+                        }
+                        BackupSyncState.SYNCING -> "Backing up encrypted vault..."
+                        BackupSyncState.QUEUED_OFFLINE -> "Backup queued • Waiting for internet"
+                        BackupSyncState.FAILED -> "Backup failed"
+                        else -> if (formattedBackupTime != null) {
+                            "Backup complete • $formattedBackupTime"
+                        } else {
+                            "Connected • Ready to back up"
+                        }
+                    }
+
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.CloudDone,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = backupSummaryText,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+
+                            backupStatus.lastRestoreTimestamp?.let { restoreTs ->
+                                val restoreTime = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+                                    .format(Date(restoreTs))
+                                val count = backupStatus.lastRestoreItemCount
+                                val countLabel = if (count != null) "$count items • " else ""
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CheckCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Restore complete • $countLabel$restoreTime",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 backupStatus.lastErrorMessage?.let { err ->
                     Spacer(Modifier.height(6.dp))
                     Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
                 Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (!backupStatus.driveConnected) {
-                        Button(
-                            onClick = {
-                                scope.launch {
-                                    when (val auth = onRequestDriveAuth(context as? Activity)) {
-                                        is DriveAuthOutcome.Authorized -> onDriveConnectedDirect(auth.accessToken)
-                                        is DriveAuthOutcome.NeedsUserConsent -> {
-                                            onBeginExternalFlow()
-                                            driveConsentLauncher.launch(auth.intentSenderRequest)
-                                        }
-                                        is DriveAuthOutcome.Failed -> onShowMessage(auth.message)
-                                    }
+
+                if (!backupStatus.driveConnected) {
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                when (val auth = onRequestDriveAuth(context as? Activity)) {
+                                    is DriveAuthOutcome.Authorized -> onDriveConnectedDirect(auth.accessToken)
+                                    is DriveAuthOutcome.NeedsUserConsent -> launchConsentSheet(auth.intentSenderRequest)
+                                    is DriveAuthOutcome.Failed -> onShowMessage(auth.message)
                                 }
-                            },
-                            modifier = Modifier.weight(1f).testTag("connect_drive_button")
-                        ) {
-                            Text("Connect Drive")
-                        }
-                    } else {
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("connect_drive_button")
+                    ) {
+                        Text("Connect Drive")
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                         Button(
                             onClick = { showDriveBackupPasswordPrompt = true },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).testTag("drive_backup_now_button")
                         ) {
                             Icon(Icons.Outlined.CloudUpload, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
                             Text("Backup Now")
                         }
-                        OutlinedButton(
-                            onClick = onDisconnectDrive,
-                            modifier = Modifier.weight(1f)
+                        FilledTonalButton(
+                            onClick = {
+                                onRestoreLatestDriveBackup(context as? Activity, launchConsentSheet)
+                            },
+                            modifier = Modifier.weight(1f).testTag("drive_restore_latest_button")
                         ) {
-                            Text("Disconnect")
+                            Icon(Icons.Outlined.Restore, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Restore")
                         }
                     }
-                }
-
-                if (backupStatus.driveConnected) {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(4.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Drive Backup History", style = MaterialTheme.typography.labelLarge)
-                        IconButton(onClick = onRefreshDriveHistory) {
-                            Icon(Icons.Outlined.Refresh, contentDescription = "Refresh history")
+                        TextButton(onClick = onDisconnectDrive) {
+                            Text("Disconnect")
                         }
-                    }
-                    if (driveHistory.isEmpty()) {
-                        Text(
-                            "No Drive backups found yet.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        driveHistory.forEach { entry ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(entry.fileName, style = MaterialTheme.typography.bodySmall)
-                                    val dateText = if (entry.modifiedTimeMillis > 0L) {
-                                        DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
-                                            .format(Date(entry.modifiedTimeMillis))
-                                    } else "Drive snapshot"
-                                    Text(
-                                        "$dateText • ${entry.sizeBytes} bytes",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                TextButton(
-                                    onClick = {
-                                        onDownloadDriveBackup(
-                                            entry.fileId,
-                                            entry.fileName,
-                                            context as? Activity
-                                        )
-                                    }
-                                ) {
-                                    Text("Restore")
-                                }
+                        if (driveHistory.size > 1) {
+                            TextButton(onClick = { showBackupVersionsDialog = true }) {
+                                Text("Older snapshots")
                             }
                         }
                     }

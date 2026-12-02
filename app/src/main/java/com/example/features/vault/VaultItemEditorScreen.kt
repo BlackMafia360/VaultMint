@@ -300,7 +300,7 @@ fun VaultItemEditorScreen(
                                     VaultSecretPayload.AuthenticatorAccount(
                                         accountName = f2.trim().ifBlank { f1.trim() },
                                         issuer = f1.trim(),
-                                        secretBase32 = f3.trim().replace(" ", "").uppercase(),
+                                        secretBase32 = f3.trim().replace(" ", "").replace("-", "").uppercase(),
                                         algorithm = totpAlgorithm,
                                         digits = totpDigits,
                                         periodSeconds = totpPeriod
