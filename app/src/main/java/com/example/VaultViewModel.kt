@@ -1,11 +1,13 @@
 package com.example
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.core.backup.AppSigningDetails
 import com.example.core.backup.BackupPackageManager
 import com.example.core.backup.DriveAuthOutcome
 import com.example.core.backup.DriveBackupWorker
@@ -532,8 +534,18 @@ class VaultViewModel(
     }
 
     // --- Google Drive Backup ---
-    suspend fun requestDriveAuthorization(): DriveAuthOutcome {
-        return container.driveBackupClient.requestDriveAuthorization()
+    fun getDriveAppSigningDetails(): AppSigningDetails =
+        container.driveBackupClient.getAppSigningDetails()
+
+    suspend fun requestDriveAuthorization(activity: Activity? = null): DriveAuthOutcome {
+        val outcome = container.driveBackupClient.requestDriveAuthorization(activity)
+        if (outcome is DriveAuthOutcome.Failed) {
+            container.preferencesStore.updateBackupSyncStatus(
+                syncState = BackupSyncState.NOT_CONNECTED,
+                errorMessage = outcome.message
+            )
+        }
+        return outcome
     }
 
     fun handleDriveConsentIntentResult(data: Intent?) {
@@ -547,6 +559,10 @@ class VaultViewModel(
                     refreshDriveBackupHistory(outcome.accessToken)
                 }
                 is DriveAuthOutcome.Failed -> {
+                    container.preferencesStore.updateBackupSyncStatus(
+                        syncState = BackupSyncState.NOT_CONNECTED,
+                        errorMessage = outcome.message
+                    )
                     _statusMessage.value = outcome.message
                 }
                 is DriveAuthOutcome.NeedsUserConsent -> Unit

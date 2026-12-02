@@ -1,5 +1,8 @@
 package com.example.features.settings
 
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -20,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Info
@@ -38,6 +42,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -52,12 +57,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import com.example.PendingRestoreState
 import com.example.R
 import com.example.VaultMintContainer
+import com.example.core.backup.AppSigningDetails
 import com.example.core.backup.DriveAuthOutcome
 import com.example.core.biometric.BiometricCapability
 import com.example.data.local.AppSecurityPreferences
@@ -79,6 +86,7 @@ fun SettingsScreen(
     prefs: AppSecurityPreferences,
     biometricCapability: BiometricCapability,
     backupStatus: VaultBackupStatus,
+    driveSigningDetails: AppSigningDetails,
     driveHistory: List<BackupHistoryEntry>,
     pendingRestore: PendingRestoreState?,
     onSetThemeMode: (ThemeMode) -> Unit,
@@ -94,7 +102,7 @@ fun SettingsScreen(
     onDecryptPendingRestore: (String) -> Unit,
     onConfirmPendingRestore: () -> Unit,
     onCancelPendingRestore: () -> Unit,
-    onRequestDriveAuth: suspend () -> DriveAuthOutcome,
+    onRequestDriveAuth: suspend (Activity?) -> DriveAuthOutcome,
     onDriveConsentResult: (Intent?) -> Unit,
     onDriveConnectedDirect: (String) -> Unit,
     onDisconnectDrive: () -> Unit,
@@ -111,6 +119,7 @@ fun SettingsScreen(
     var showPrivacyDialog by remember { mutableStateOf(false) }
     var pendingExportUri by remember { mutableStateOf<Uri?>(null) }
     var showDriveBackupPasswordPrompt by remember { mutableStateOf(false) }
+    var showDriveOAuthSetupGuide by remember { mutableStateOf(false) }
 
     val createExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -454,7 +463,7 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 backupStatus.lastErrorMessage?.let { err ->
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(6.dp))
                     Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
                 Spacer(Modifier.height(10.dp))
@@ -466,16 +475,27 @@ fun SettingsScreen(
                         Button(
                             onClick = {
                                 scope.launch {
-                                    when (val auth = onRequestDriveAuth()) {
+                                    when (val auth = onRequestDriveAuth(context as? Activity)) {
                                         is DriveAuthOutcome.Authorized -> onDriveConnectedDirect(auth.accessToken)
                                         is DriveAuthOutcome.NeedsUserConsent -> driveConsentLauncher.launch(auth.intentSenderRequest)
-                                        is DriveAuthOutcome.Failed -> onShowMessage(auth.message)
+                                        is DriveAuthOutcome.Failed -> {
+                                            if (auth.needsApiConsoleSetup) {
+                                                showDriveOAuthSetupGuide = true
+                                            }
+                                            onShowMessage(auth.message)
+                                        }
                                     }
                                 }
                             },
                             modifier = Modifier.weight(1f).testTag("connect_drive_button")
                         ) {
                             Text("Connect Drive")
+                        }
+                        OutlinedButton(
+                            onClick = { showDriveOAuthSetupGuide = !showDriveOAuthSetupGuide },
+                            modifier = Modifier.testTag("toggle_drive_setup_guide")
+                        ) {
+                            Text(if (showDriveOAuthSetupGuide) "Hide Setup" else "OAuth Setup")
                         }
                     } else {
                         Button(
@@ -491,6 +511,64 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f)
                         ) {
                             Text("Disconnect")
+                        }
+                    }
+                }
+
+                val shouldShowSetupGuide = !backupStatus.driveConnected && (
+                    showDriveOAuthSetupGuide ||
+                        backupStatus.lastErrorMessage?.contains("Google Cloud", ignoreCase = true) == true ||
+                        backupStatus.lastErrorMessage?.contains("unregister", ignoreCase = true) == true
+                    )
+
+                if (shouldShowSetupGuide) {
+                    Spacer(Modifier.height(12.dp))
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                "Google Cloud Console Android OAuth Setup",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                "Google Play Services rejects Drive sign-in ('unregister on API console') until an Android OAuth 2.0 Client ID matching this APK's package name and SHA-1 is registered in Google Cloud Console.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            CopyableSigningField(
+                                label = "Package Name",
+                                value = driveSigningDetails.packageName,
+                                onCopy = {
+                                    val cm = context.getSystemService(ClipboardManager::class.java)
+                                    cm?.setPrimaryClip(ClipData.newPlainText("Package Name", driveSigningDetails.packageName))
+                                    onShowMessage("Package Name copied")
+                                }
+                            )
+                            CopyableSigningField(
+                                label = "App SHA-1 Fingerprint",
+                                value = driveSigningDetails.sha1Fingerprint,
+                                onCopy = {
+                                    val cm = context.getSystemService(ClipboardManager::class.java)
+                                    cm?.setPrimaryClip(ClipData.newPlainText("SHA-1", driveSigningDetails.sha1Fingerprint))
+                                    onShowMessage("SHA-1 copied")
+                                }
+                            )
+                            Text(
+                                "Steps:\n" +
+                                    "1. Open console.cloud.google.com and select/create a project.\n" +
+                                    "2. Enable 'Google Drive API'.\n" +
+                                    "3. Configure OAuth consent screen (External) and add your Gmail under Test users.\n" +
+                                    "4. Create Credentials → OAuth client ID → Android → paste Package Name & SHA-1 above.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -546,7 +624,7 @@ fun SettingsScreen(
                 Text("Local Encrypted Backup (.vmvault)", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Export or restore an Argon2id + AES-256-GCM encrypted file via Storage Access Framework.",
+                    "Export or restore an Argon2id + AES-256-GCM file via Android's file picker (you can also save directly into your Drive folder without Google Cloud setup).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -748,4 +826,37 @@ private fun ChangeMasterPasswordDialog(
             OutlinedButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+@Composable
+private fun CopyableSigningField(
+    label: String,
+    value: String,
+    onCopy: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+        IconButton(onClick = onCopy) {
+            Icon(
+                imageVector = Icons.Outlined.ContentCopy,
+                contentDescription = "Copy $label",
+                tint = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
 }

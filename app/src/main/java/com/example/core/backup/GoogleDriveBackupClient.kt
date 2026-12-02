@@ -3,13 +3,16 @@ package com.example.core.backup
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.result.IntentSenderRequest
 import com.example.data.models.BackupHistoryEntry
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
-import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -21,6 +24,7 @@ import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.ResponseBody
 import retrofit2.Response
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
@@ -32,8 +36,8 @@ import retrofit2.http.Part
 import retrofit2.http.Path
 import retrofit2.http.Query
 import retrofit2.http.Streaming
-import okhttp3.ResponseBody
 import java.io.File
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -87,10 +91,18 @@ interface GoogleDriveRestApi {
     ): Response<ResponseBody>
 }
 
+data class AppSigningDetails(
+    val packageName: String,
+    val sha1Fingerprint: String
+)
+
 sealed interface DriveAuthOutcome {
     data class Authorized(val accessToken: String, val email: String?) : DriveAuthOutcome
     data class NeedsUserConsent(val intentSenderRequest: IntentSenderRequest) : DriveAuthOutcome
-    data class Failed(val message: String) : DriveAuthOutcome
+    data class Failed(
+        val message: String,
+        val needsApiConsoleSetup: Boolean = false
+    ) : DriveAuthOutcome
 }
 
 class GoogleDriveBackupClient(private val context: Context) {
@@ -108,19 +120,57 @@ class GoogleDriveBackupClient(private val context: Context) {
         .build()
         .create(GoogleDriveRestApi::class.java)
 
-    suspend fun requestDriveAuthorization(): DriveAuthOutcome =
+    fun getAppSigningDetails(): AppSigningDetails {
+        val packageName = context.packageName
+        val sha1 = runCatching {
+            val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = context.packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                )
+                val signingInfo = info.signingInfo
+                if (signingInfo?.hasMultipleSigners() == true) {
+                    signingInfo.apkContentsSigners
+                } else {
+                    signingInfo?.signingCertificateHistory
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.GET_SIGNATURES
+                ).signatures
+            }
+            val certBytes = signatures?.firstOrNull()?.toByteArray()
+                ?: return@runCatching "Unavailable"
+            val digest = MessageDigest.getInstance("SHA-1").digest(certBytes)
+            digest.joinToString(":") { byte -> "%02X".format(byte) }
+        }.getOrDefault("Unavailable")
+
+        return AppSigningDetails(
+            packageName = packageName,
+            sha1Fingerprint = sha1
+        )
+    }
+
+    suspend fun requestDriveAuthorization(activity: Activity? = null): DriveAuthOutcome =
         suspendCancellableCoroutine { cont ->
             val request = AuthorizationRequest.builder()
                 .setRequestedScopes(
                     listOf(
                         Scope(DRIVE_APPDATA_SCOPE),
-                        Scope("email")
+                        Scope(USERINFO_EMAIL_SCOPE)
                     )
                 )
                 .build()
 
-            Identity.getAuthorizationClient(context)
-                .authorize(request)
+            val client = if (activity != null) {
+                Identity.getAuthorizationClient(activity)
+            } else {
+                Identity.getAuthorizationClient(context)
+            }
+
+            client.authorize(request)
                 .addOnSuccessListener { result: AuthorizationResult ->
                     if (result.hasResolution()) {
                         val pendingIntent = result.pendingIntent
@@ -131,23 +181,24 @@ class GoogleDriveBackupClient(private val context: Context) {
                                 )
                             )
                         } else {
-                            cont.resume(DriveAuthOutcome.Failed("Authorization consent intent missing"))
+                            cont.resume(DriveAuthOutcome.Failed("Authorization consent intent missing."))
                         }
                     } else {
                         val token = result.accessToken
                         if (!token.isNullOrBlank()) {
                             cont.resume(DriveAuthOutcome.Authorized(token, null))
                         } else {
-                            cont.resume(DriveAuthOutcome.Failed("No OAuth access token returned. Check Google Cloud OAuth Android client configuration."))
+                            cont.resume(
+                                DriveAuthOutcome.Failed(
+                                    message = "No OAuth access token returned. Register this app's Package Name and SHA-1 in Google Cloud Console.",
+                                    needsApiConsoleSetup = true
+                                )
+                            )
                         }
                     }
                 }
                 .addOnFailureListener { e ->
-                    cont.resume(
-                        DriveAuthOutcome.Failed(
-                            e.localizedMessage ?: "Google Drive OAuth authorization failed"
-                        )
-                    )
+                    cont.resume(mapAuthException(e))
                 }
         }
 
@@ -159,10 +210,36 @@ class GoogleDriveBackupClient(private val context: Context) {
             if (!token.isNullOrBlank()) {
                 DriveAuthOutcome.Authorized(token, null)
             } else {
-                DriveAuthOutcome.Failed("Google Drive permission was not granted")
+                DriveAuthOutcome.Failed("Google Drive permission was not granted.")
             }
         } catch (e: Exception) {
-            DriveAuthOutcome.Failed(e.localizedMessage ?: "Authorization cancelled or failed")
+            mapAuthException(e)
+        }
+    }
+
+    private fun mapAuthException(error: Exception): DriveAuthOutcome.Failed {
+        val raw = error.localizedMessage.orEmpty()
+        val apiCode = (error as? ApiException)?.statusCode
+        val looksUnregistered =
+            raw.contains("unregister", ignoreCase = true) ||
+                raw.contains("API console", ignoreCase = true) ||
+                raw.contains("DEVELOPER_ERROR", ignoreCase = true) ||
+                apiCode == CommonStatusCodes.DEVELOPER_ERROR ||
+                apiCode == 28444
+
+        return if (looksUnregistered) {
+            val signing = getAppSigningDetails()
+            DriveAuthOutcome.Failed(
+                message = "Google Cloud Android OAuth client not registered for ${signing.packageName} (SHA-1: ${signing.sha1Fingerprint}). Expand 'Google Cloud OAuth Setup' below to copy these values.",
+                needsApiConsoleSetup = true
+            )
+        } else if (apiCode == CommonStatusCodes.CANCELED) {
+            DriveAuthOutcome.Failed("Google Drive sign-in was cancelled.")
+        } else {
+            DriveAuthOutcome.Failed(
+                message = raw.ifBlank { "Google Drive OAuth authorization failed (code ${apiCode ?: "unknown"})." },
+                needsApiConsoleSetup = apiCode == CommonStatusCodes.INTERNAL_ERROR || apiCode == 16
+            )
         }
     }
 
@@ -272,6 +349,7 @@ class GoogleDriveBackupClient(private val context: Context) {
 
     companion object {
         const val DRIVE_APPDATA_SCOPE = "https://www.googleapis.com/auth/drive.appdata"
+        const val USERINFO_EMAIL_SCOPE = "https://www.googleapis.com/auth/userinfo.email"
 
         fun pendingBackupFile(context: Context): File =
             File(context.filesDir, "pending_encrypted_backup.vmvault")

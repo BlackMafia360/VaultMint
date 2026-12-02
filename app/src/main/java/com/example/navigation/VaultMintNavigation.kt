@@ -319,11 +319,13 @@ private fun UnlockedVaultShell(
                     }
 
                     composable<SettingsRoute> {
+                        val driveSigningDetails = remember { viewModel.getDriveAppSigningDetails() }
                         SettingsScreen(
                             container = container,
                             prefs = securityPrefs,
                             biometricCapability = biometricCapability,
                             backupStatus = backupStatus,
+                            driveSigningDetails = driveSigningDetails,
                             driveHistory = driveHistory,
                             pendingRestore = pendingRestore,
                             onSetThemeMode = viewModel::setThemeMode,
