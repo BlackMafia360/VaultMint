@@ -1,0 +1,82 @@
+<resources>
+    <string name="app_name">VaultMint</string>
+    <string name="app_tagline">Your Secrets. One Secure Vault.</string>
+    <string name="autofill_service_label">VaultMint Autofill</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_vault">Vault</string>
+    <string name="nav_authenticator">Authenticator</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Onboarding & Lock -->
+    <string name="setup_title">Create Master Password</string>
+    <string name="setup_subtitle">Your Master Password encrypts your entire vault locally using Argon2id and AES-256-GCM.</string>
+    <string name="setup_warning">VaultMint never stores or transmits your Master Password. If forgotten, your vault cannot be recovered.</string>
+    <string name="master_password_label">Master Password</string>
+    <string name="confirm_password_label">Confirm Master Password</string>
+    <string name="create_vault_action">Create Encrypted Vault</string>
+    <string name="unlock_title">Unlock VaultMint</string>
+    <string name="unlock_subtitle">Enter your Master Password or use biometrics to decrypt your local vault.</string>
+    <string name="unlock_action">Unlock Vault</string>
+    <string name="unlock_biometric_action">Unlock with Biometrics</string>
+    <string name="biometric_reboot_notice">Master Password is required after device reboot or biometric enrollment changes.</string>
+    <string name="error_passwords_mismatch">Passwords do not match.</string>
+    <string name="error_password_too_short">Master Password must be at least 10 characters.</string>
+    <string name="error_invalid_master_password">Incorrect Master Password. Please try again.</string>
+
+    <!-- Security & Reveal -->
+    <string name="reauth_title">Verify Identity</string>
+    <string name="reauth_subtitle">Authenticate to reveal protected secret values.</string>
+    <string name="screenshot_protection_notice">Screen capture protection (FLAG_SECURE) is active on sensitive screens. Note: external cameras or certain system overlays cannot be blocked by software.</string>
+    <string name="copied_clipboard_notice">Copied to clipboard. Auto-clears in %1$d seconds.</string>
+    <string name="lock_vault_action">Lock Vault</string>
+
+    <!-- Home Dashboard -->
+    <string name="home_greeting_morning">Good morning</string>
+    <string name="home_greeting_afternoon">Good afternoon</string>
+    <string name="home_greeting_evening">Good evening</string>
+    <string name="section_your_vault">Your Vault</string>
+    <string name="section_security_overview">Security Overview</string>
+    <string name="section_quick_actions">Quick Actions</string>
+    <string name="section_favorites">Favorites</string>
+    <string name="section_recent_activity">Recent Activity</string>
+    <string name="section_backup_status">Backup Status</string>
+
+    <!-- Categories -->
+    <string name="category_all">All</string>
+    <string name="category_passwords">Passwords</string>
+    <string name="category_authenticator">2FA Codes</string>
+    <string name="category_recovery">Recovery</string>
+    <string name="category_api_keys">API Keys</string>
+    <string name="category_notes">Secure Notes</string>
+    <string name="category_wifi">Wi-Fi</string>
+    <string name="category_personal">Personal Info</string>
+
+    <!-- Actions -->
+    <string name="action_add_item">New Secret</string>
+    <string name="action_password_generator">Generator</string>
+    <string name="action_scan_qr">Scan QR</string>
+    <string name="action_backup_now">Backup</string>
+    <string name="action_save">Save</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_confirm">Confirm</string>
+    <string name="action_copy">Copy</string>
+    <string name="action_reveal">Reveal secret</string>
+    <string name="action_hide">Hide secret</string>
+    <string name="action_favorite">Toggle favorite</string>
+
+    <!-- Authenticator -->
+    <string name="auth_scan_qr">Scan QR Code</string>
+    <string name="auth_manual_entry">Enter Setup Key</string>
+    <string name="auth_camera_permission_rationale">Camera permission is needed to scan 2FA QR codes locally on your device. No camera frames leave your phone.</string>
+    <string name="auth_grant_camera">Allow Camera</string>
+
+    <!-- Settings & Backup -->
+    <string name="settings_security">Security &amp; Unlock</string>
+    <string name="settings_appearance">Appearance</string>
+    <string name="settings_backup">Backup &amp; Portability</string>
+    <string name="settings_autofill">Android Autofill</string>
+    <string name="settings_about">About &amp; Privacy</string>
+</resources>

@@ -1,0 +1,751 @@
+package com.example.features.settings
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.view.autofill.AutofillManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.LockReset
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Password
+import androidx.compose.material.icons.outlined.PrivacyTip
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.UploadFile
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
+import com.example.PendingRestoreState
+import com.example.R
+import com.example.VaultMintContainer
+import com.example.core.backup.DriveAuthOutcome
+import com.example.core.biometric.BiometricCapability
+import com.example.data.local.AppSecurityPreferences
+import com.example.data.models.AutoLockTimeout
+import com.example.data.models.BackupHistoryEntry
+import com.example.data.models.ClipboardTimeout
+import com.example.data.models.ThemeMode
+import com.example.data.models.VaultBackupStatus
+import com.example.ui.components.MasterPasswordPromptDialog
+import com.example.ui.components.RestoreConfirmationDialog
+import com.example.ui.components.VaultCard
+import kotlinx.coroutines.launch
+import java.text.DateFormat
+import java.util.Date
+
+@Composable
+fun SettingsScreen(
+    container: VaultMintContainer,
+    prefs: AppSecurityPreferences,
+    biometricCapability: BiometricCapability,
+    backupStatus: VaultBackupStatus,
+    driveHistory: List<BackupHistoryEntry>,
+    pendingRestore: PendingRestoreState?,
+    onSetThemeMode: (ThemeMode) -> Unit,
+    onSetAutoLock: (AutoLockTimeout) -> Unit,
+    onSetLockOnBackground: (Boolean) -> Unit,
+    onSetRequireReauth: (Boolean) -> Unit,
+    onSetClipboardTimeout: (ClipboardTimeout) -> Unit,
+    onEnableBiometricCipher: (javax.crypto.Cipher) -> Unit,
+    onDisableBiometric: () -> Unit,
+    onChangeMasterPassword: (String, String, String, (Boolean, String) -> Unit) -> Unit,
+    onExportBackupToUri: (Uri, String) -> Unit,
+    onPrepareRestoreFromUri: (Uri) -> Unit,
+    onDecryptPendingRestore: (String) -> Unit,
+    onConfirmPendingRestore: () -> Unit,
+    onCancelPendingRestore: () -> Unit,
+    onRequestDriveAuth: suspend () -> DriveAuthOutcome,
+    onDriveConsentResult: (Intent?) -> Unit,
+    onDriveConnectedDirect: (String) -> Unit,
+    onDisconnectDrive: () -> Unit,
+    onUploadDriveBackup: (String) -> Unit,
+    onRefreshDriveHistory: () -> Unit,
+    onDownloadDriveBackup: (String, String) -> Unit,
+    onShowMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var showChangePasswordDialog by remember { mutableStateOf(false) }
+    var showLicensesDialog by remember { mutableStateOf(false) }
+    var showPrivacyDialog by remember { mutableStateOf(false) }
+    var pendingExportUri by remember { mutableStateOf<Uri?>(null) }
+    var showDriveBackupPasswordPrompt by remember { mutableStateOf(false) }
+
+    val createExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null) {
+            pendingExportUri = uri
+        }
+    }
+
+    val openImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onPrepareRestoreFromUri(uri)
+        }
+    }
+
+    val driveConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        onDriveConsentResult(result.data)
+    }
+
+    pendingExportUri?.let { targetUri ->
+        MasterPasswordPromptDialog(
+            title = "Encrypt Portable Backup",
+            subtitle = "Enter your Master Password to derive the Argon2id backup encryption key.",
+            confirmLabel = "Export",
+            onDismiss = { pendingExportUri = null },
+            onConfirm = { pw ->
+                pendingExportUri = null
+                onExportBackupToUri(targetUri, pw)
+            }
+        )
+    }
+
+    if (showDriveBackupPasswordPrompt) {
+        MasterPasswordPromptDialog(
+            title = "Seal Google Drive Backup",
+            subtitle = "Confirm your Master Password so this backup remains recoverable on any device without Android Keystore.",
+            confirmLabel = "Encrypt & Upload",
+            onDismiss = { showDriveBackupPasswordPrompt = false },
+            onConfirm = { pw ->
+                showDriveBackupPasswordPrompt = false
+                onUploadDriveBackup(pw)
+            }
+        )
+    }
+
+    pendingRestore?.let { restoreState ->
+        val preview = restoreState.preview
+        if (preview == null) {
+            MasterPasswordPromptDialog(
+                title = "Decrypt Backup",
+                subtitle = "Enter the Master Password used when creating ${restoreState.sourceLabel}.",
+                confirmLabel = "Verify Backup",
+                errorMessage = restoreState.error,
+                onDismiss = onCancelPendingRestore,
+                onConfirm = onDecryptPendingRestore
+            )
+        } else {
+            RestoreConfirmationDialog(
+                sourceLabel = restoreState.sourceLabel,
+                preview = preview,
+                onDismiss = onCancelPendingRestore,
+                onConfirmRestore = onConfirmPendingRestore
+            )
+        }
+    }
+
+    if (showChangePasswordDialog) {
+        ChangeMasterPasswordDialog(
+            onDismiss = { showChangePasswordDialog = false },
+            onSubmit = { curr, next, conf, onDone ->
+                onChangeMasterPassword(curr, next, conf) { ok, msg ->
+                    onDone(ok, msg)
+                    if (ok) {
+                        showChangePasswordDialog = false
+                        onShowMessage(msg)
+                    }
+                }
+            }
+        )
+    }
+
+    if (showPrivacyDialog) {
+        AlertDialog(
+            onDismissRequest = { showPrivacyDialog = false },
+            title = { Text("Privacy & Security Architecture") },
+            text = {
+                Text(
+                    "• Zero proprietary servers, analytics, or ad SDKs.\n" +
+                        "• Vault database encrypted with SQLCipher + AES-256-GCM.\n" +
+                        "• Keys derived locally via Argon2id; Master Password is never stored or transmitted.\n" +
+                        "• Google Drive backups use the least-privilege appDataFolder scope and are encrypted before upload.\n" +
+                        "• FLAG_SECURE blocks OS screenshots on sensitive screens (hardware cameras cannot be blocked)."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showPrivacyDialog = false }) { Text("Close") }
+            }
+        )
+    }
+
+    if (showLicensesDialog) {
+        AlertDialog(
+            onDismissRequest = { showLicensesDialog = false },
+            title = { Text("Open-Source Licenses") },
+            text = {
+                Text(
+                    "VaultMint is licensed under the Apache License 2.0.\n\n" +
+                        "Key Open-Source Libraries:\n" +
+                        "• AndroidX Jetpack Compose, Room, Biometric, WorkManager (Apache 2.0)\n" +
+                        "• SQLCipher for Android (BSD-style)\n" +
+                        "• Bouncy Castle Crypto APIs (MIT)\n" +
+                        "• Retrofit, OkHttp, Moshi (Apache 2.0)\n" +
+                        "• Kotlinx Serialization & Coroutines (Apache 2.0)"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showLicensesDialog = false }) { Text("Close") }
+            }
+        )
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // Security & Unlock
+        item {
+            SectionHeader(stringResource(R.string.settings_security))
+            VaultCard(modifier = Modifier.fillMaxWidth()) {
+                SettingsActionRow(
+                    icon = Icons.Outlined.LockReset,
+                    title = "Change Master Password",
+                    subtitle = "Re-wrap vault encryption key with a fresh Argon2id salt",
+                    onClick = { showChangePasswordDialog = true },
+                    testTag = "settings_change_master_password"
+                )
+                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Outlined.Fingerprint, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Column {
+                            Text("Biometric Unlock", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                when (biometricCapability) {
+                                    BiometricCapability.AVAILABLE -> "Hardware Keystore protection active"
+                                    BiometricCapability.NOT_ENROLLED -> "No fingerprint or biometric enrolled in OS"
+                                    else -> "Biometric hardware unavailable"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = prefs.biometricEnabled,
+                        enabled = biometricCapability == BiometricCapability.AVAILABLE || prefs.biometricEnabled,
+                        onCheckedChange = { enable ->
+                            if (!enable) {
+                                onDisableBiometric()
+                            } else {
+                                val activity = context as? FragmentActivity
+                                val cryptoObj = container.biometricManager.createEncryptCryptoObject()
+                                if (activity != null && cryptoObj != null) {
+                                    container.biometricManager.showBiometricPrompt(
+                                        activity = activity,
+                                        title = "Enable Biometric Unlock",
+                                        subtitle = "Authenticate to bind your vault key to Android Keystore",
+                                        negativeButtonText = "Cancel",
+                                        cryptoObject = cryptoObj,
+                                        onSuccess = { res ->
+                                            res.cryptoObject?.cipher?.let(onEnableBiometricCipher)
+                                        },
+                                        onError = { msg -> onShowMessage(msg) }
+                                    )
+                                } else {
+                                    onShowMessage("Strong biometric hardware is not available.")
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("settings_biometric_switch")
+                    )
+                }
+
+                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Require Re-Auth on Reveal", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Verify identity before unmasking passwords, API secrets, or recovery codes",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = prefs.requireReauthOnReveal,
+                        onCheckedChange = onSetRequireReauth,
+                        modifier = Modifier.testTag("settings_reauth_switch")
+                    )
+                }
+
+                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Lock on Background", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Automatically lock vault when switching apps",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = prefs.lockOnBackground,
+                        onCheckedChange = onSetLockOnBackground
+                    )
+                }
+
+                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                Text("Auto-Lock Timeout", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        AutoLockTimeout.IMMEDIATE,
+                        AutoLockTimeout.ONE_MINUTE,
+                        AutoLockTimeout.FIVE_MINUTES,
+                        AutoLockTimeout.FIFTEEN_MINUTES
+                    ).forEach { timeout ->
+                        FilterChip(
+                            selected = prefs.autoLockTimeout == timeout,
+                            onClick = { onSetAutoLock(timeout) },
+                            label = {
+                                Text(
+                                    when (timeout) {
+                                        AutoLockTimeout.IMMEDIATE -> "Now"
+                                        AutoLockTimeout.ONE_MINUTE -> "1m"
+                                        AutoLockTimeout.FIVE_MINUTES -> "5m"
+                                        AutoLockTimeout.FIFTEEN_MINUTES -> "15m"
+                                        AutoLockTimeout.NEVER -> "Off"
+                                    }
+                                )
+                            }
+                        )
+                    }
+                }
+
+                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                Text("Clipboard Auto-Clear", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ClipboardTimeout.entries.forEach { timeout ->
+                        FilterChip(
+                            selected = prefs.clipboardTimeout == timeout,
+                            onClick = { onSetClipboardTimeout(timeout) },
+                            label = {
+                                Text(if (timeout.seconds > 0) "${timeout.seconds}s" else "Off")
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Appearance
+        item {
+            SectionHeader(stringResource(R.string.settings_appearance))
+            VaultCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Outlined.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text("Theme", style = MaterialTheme.typography.titleSmall)
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ThemeMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = prefs.themeMode == mode,
+                            onClick = { onSetThemeMode(mode) },
+                            label = {
+                                Text(
+                                    when (mode) {
+                                        ThemeMode.SYSTEM -> "System"
+                                        ThemeMode.DARK -> "Dark"
+                                        ThemeMode.LIGHT -> "Light"
+                                    }
+                                )
+                            },
+                            modifier = Modifier.testTag("theme_chip_${mode.name.lowercase()}")
+                        )
+                    }
+                }
+            }
+        }
+
+        // Backup & Portability
+        item {
+            SectionHeader(stringResource(R.string.settings_backup))
+            VaultCard(modifier = Modifier.fillMaxWidth()) {
+                Text("Google Drive Encrypted Backup", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (backupStatus.driveConnected) {
+                        "Connected: ${backupStatus.accountEmail ?: "Google Account"} (${backupStatus.syncState.name})"
+                    } else {
+                        "Uses least-privilege drive.appdata scope. Requires Android OAuth client configuration in Google Cloud Console."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                backupStatus.lastErrorMessage?.let { err ->
+                    Spacer(Modifier.height(4.dp))
+                    Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (!backupStatus.driveConnected) {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    when (val auth = onRequestDriveAuth()) {
+                                        is DriveAuthOutcome.Authorized -> onDriveConnectedDirect(auth.accessToken)
+                                        is DriveAuthOutcome.NeedsUserConsent -> driveConsentLauncher.launch(auth.intentSenderRequest)
+                                        is DriveAuthOutcome.Failed -> onShowMessage(auth.message)
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f).testTag("connect_drive_button")
+                        ) {
+                            Text("Connect Drive")
+                        }
+                    } else {
+                        Button(
+                            onClick = { showDriveBackupPasswordPrompt = true },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Outlined.CloudUpload, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Backup Now")
+                        }
+                        OutlinedButton(
+                            onClick = onDisconnectDrive,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Disconnect")
+                        }
+                    }
+                }
+
+                if (backupStatus.driveConnected) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Drive Backup History", style = MaterialTheme.typography.labelLarge)
+                        IconButton(onClick = onRefreshDriveHistory) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = "Refresh history")
+                        }
+                    }
+                    if (driveHistory.isEmpty()) {
+                        Text(
+                            "No Drive backups found yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        driveHistory.forEach { entry ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(entry.fileName, style = MaterialTheme.typography.bodySmall)
+                                    val dateText = if (entry.modifiedTimeMillis > 0L) {
+                                        DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+                                            .format(Date(entry.modifiedTimeMillis))
+                                    } else "Drive snapshot"
+                                    Text(
+                                        "$dateText • ${entry.sizeBytes} bytes",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                TextButton(onClick = { onDownloadDriveBackup(entry.fileId, entry.fileName) }) {
+                                    Text("Restore")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                Text("Local Encrypted Backup (.vmvault)", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Export or restore an Argon2id + AES-256-GCM encrypted file via Storage Access Framework.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            createExportLauncher.launch("vaultmint_backup_${System.currentTimeMillis()}.vmvault")
+                        },
+                        modifier = Modifier.weight(1f).testTag("export_local_backup_button")
+                    ) {
+                        Icon(Icons.Outlined.UploadFile, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Export")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            openImportLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+                        },
+                        modifier = Modifier.weight(1f).testTag("import_local_backup_button")
+                    ) {
+                        Icon(Icons.Outlined.Download, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Restore")
+                    }
+                }
+            }
+        }
+
+        // Android Autofill
+        item {
+            SectionHeader(stringResource(R.string.settings_autofill))
+            val isAutofillEnabled = remember {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.getSystemService(AutofillManager::class.java)?.hasEnabledAutofillServices() == true
+                } else {
+                    false
+                }
+            }
+            VaultCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(Icons.Outlined.Password, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Android Autofill Service", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            if (isAutofillEnabled) {
+                                "VaultMint is active as your system Autofill service."
+                            } else {
+                                "Optional: Enable VaultMint in Android Settings to fill logins after authentication."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = {
+                            val intent = Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE).apply {
+                                data = Uri.parse("package:${context.packageName}")
+                            }
+                            runCatching { context.startActivity(intent) }
+                                .onFailure { onShowMessage("Open Android Settings → System → Passwords & autofill.") }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("configure_autofill_button")
+                    ) {
+                        Text(if (isAutofillEnabled) "Autofill Settings" else "Enable Autofill in Android Settings")
+                    }
+                }
+            }
+        }
+
+        // About & Privacy
+        item {
+            SectionHeader(stringResource(R.string.settings_about))
+            VaultCard(modifier = Modifier.fillMaxWidth()) {
+                SettingsActionRow(
+                    icon = Icons.Outlined.PrivacyTip,
+                    title = "Privacy & Security Guarantees",
+                    subtitle = "Offline-first design, zero tracking, FLAG_SECURE",
+                    onClick = { showPrivacyDialog = true }
+                )
+                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                SettingsActionRow(
+                    icon = Icons.Outlined.Info,
+                    title = "About VaultMint & Open-Source Licenses",
+                    subtitle = "Version 1.0 • Apache License 2.0",
+                    onClick = { showLicensesDialog = true }
+                )
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun SectionHeader(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(bottom = 8.dp)
+    )
+}
+
+@Composable
+private fun SettingsActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    testTag: String? = null
+) {
+    TextButton(
+        onClick = onClick,
+        contentPadding = PaddingValues(0.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .let { if (testTag != null) it.testTag(testTag) else it }
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChangeMasterPasswordDialog(
+    onDismiss: () -> Unit,
+    onSubmit: (String, String, String, (Boolean, String) -> Unit) -> Unit
+) {
+    var current by remember { mutableStateOf("") }
+    var next by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Change Master Password") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = current,
+                    onValueChange = { current = it; error = null },
+                    label = { Text("Current Master Password") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = next,
+                    onValueChange = { next = it; error = null },
+                    label = { Text("New Master Password (10+ chars)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = confirm,
+                    onValueChange = { confirm = it; error = null },
+                    label = { Text("Confirm New Master Password") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                error?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSubmit(current, next, confirm) { ok, msg ->
+                        if (!ok) error = msg
+                    }
+                },
+                enabled = current.isNotEmpty() && next.isNotEmpty() && confirm.isNotEmpty()
+            ) {
+                Text("Update")
+            }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}

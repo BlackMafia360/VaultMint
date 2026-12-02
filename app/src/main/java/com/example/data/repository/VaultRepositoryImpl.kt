@@ -1,0 +1,368 @@
+package com.example.data.repository
+
+import android.content.Context
+import androidx.room.withTransaction
+import org.bouncycastle.util.encoders.Base64
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import com.example.core.biometric.KeystoreBiometricManager
+import com.example.core.crypto.Argon2KdfParams
+import com.example.core.crypto.EncryptedBlob
+import com.example.core.crypto.VaultCryptoEngine
+import com.example.core.database.VaultItemEntity
+import com.example.core.database.VaultRoomDatabase
+import com.example.core.security.VaultLockState
+import com.example.core.security.VaultSessionManager
+import com.example.data.local.VaultPreferencesStore
+import com.example.data.models.DecryptedVaultItem
+import com.example.data.models.VaultCategory
+import com.example.data.models.VaultItemSummary
+import com.example.data.models.VaultSecretPayload
+import com.example.domain.repository.VaultRepository
+import com.example.domain.repository.category
+import com.example.domain.repository.nonSecretDisplayMetadata
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.nio.charset.StandardCharsets
+import java.util.UUID
+import javax.crypto.Cipher
+
+class VaultRepositoryImpl(
+    private val context: Context,
+    private val preferencesStore: VaultPreferencesStore,
+    private val sessionManager: VaultSessionManager,
+    private val biometricManager: KeystoreBiometricManager,
+    private val customOpenHelperFactoryProvider: ((ByteArray) -> SupportSQLiteOpenHelper.Factory)? = null
+) : VaultRepository {
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    @Volatile
+    private var activeDatabase: VaultRoomDatabase? = null
+
+    override suspend fun isVaultInitialized(): Boolean = withContext(Dispatchers.IO) {
+        val meta = preferencesStore.getCryptoMetadata()
+        meta.initialized && meta.kdfParams != null && meta.wrappedDek != null && meta.wrappedDbKey != null
+    }
+
+    override suspend fun requiresPostRebootMasterPassword(): Boolean = withContext(Dispatchers.IO) {
+        val meta = preferencesStore.getCryptoMetadata()
+        val currentBoot = biometricManager.currentBootCount()
+        currentBoot < 0 || meta.lastMasterPasswordBootCount != currentBoot
+    }
+
+    override suspend fun initializeVault(masterPassword: CharArray) = withContext(Dispatchers.Default) {
+        val dek = VaultCryptoEngine.generateRandomBytes(VaultCryptoEngine.AES_KEY_BYTES)
+        val dbKey = VaultCryptoEngine.generateRandomBytes(VaultCryptoEngine.AES_KEY_BYTES)
+        val kdfParams = VaultCryptoEngine.createKdfParams()
+
+        try {
+            val wrappedDek = VaultCryptoEngine.wrapKeyWithMasterPassword(dek, masterPassword, kdfParams)
+            val wrappedDbKey = VaultCryptoEngine.encryptAesGcm(
+                plaintext = dbKey,
+                key = dek,
+                associatedData = DB_KEY_AAD
+            )
+            val bootCount = biometricManager.currentBootCount()
+
+            withContext(Dispatchers.IO) {
+                preferencesStore.saveVaultCryptoMetadata(
+                    kdfParams = kdfParams,
+                    wrappedDek = wrappedDek,
+                    wrappedDbKey = wrappedDbKey,
+                    bootCount = bootCount
+                )
+                openDatabase(dbKey)
+                activeDatabase?.vaultItemDao()?.countAll()
+            }
+            sessionManager.openSession(dek, dbKey)
+        } finally {
+            VaultCryptoEngine.zeroize(dek, dbKey)
+            VaultCryptoEngine.zeroizeChars(masterPassword)
+        }
+    }
+
+    override suspend fun unlockWithMasterPassword(masterPassword: CharArray): Boolean =
+        withContext(Dispatchers.Default) {
+            val meta = withContext(Dispatchers.IO) { preferencesStore.getCryptoMetadata() }
+            val kdfParams = meta.kdfParams ?: return@withContext false
+            val wrappedDek = meta.wrappedDek ?: return@withContext false
+            val wrappedDbKey = meta.wrappedDbKey ?: return@withContext false
+
+            var dek: ByteArray? = null
+            var dbKey: ByteArray? = null
+            return@withContext try {
+                dek = VaultCryptoEngine.unwrapKeyWithMasterPassword(wrappedDek, masterPassword, kdfParams)
+                dbKey = VaultCryptoEngine.decryptAesGcm(wrappedDbKey, dek, DB_KEY_AAD)
+                withContext(Dispatchers.IO) {
+                    openDatabase(dbKey)
+                    activeDatabase?.vaultItemDao()?.countAll()
+                    preferencesStore.updateBootCount(biometricManager.currentBootCount())
+                }
+                sessionManager.openSession(dek, dbKey)
+                true
+            } catch (_: Exception) {
+                closeDatabase()
+                false
+            } finally {
+                VaultCryptoEngine.zeroize(dek, dbKey)
+                VaultCryptoEngine.zeroizeChars(masterPassword)
+            }
+        }
+
+    override suspend fun verifyMasterPassword(masterPassword: CharArray): Boolean =
+        withContext(Dispatchers.Default) {
+            val meta = withContext(Dispatchers.IO) { preferencesStore.getCryptoMetadata() }
+            val kdfParams = meta.kdfParams ?: return@withContext false
+            val wrappedDek = meta.wrappedDek ?: return@withContext false
+            var dek: ByteArray? = null
+            return@withContext try {
+                dek = VaultCryptoEngine.unwrapKeyWithMasterPassword(wrappedDek, masterPassword, kdfParams)
+                true
+            } catch (_: Exception) {
+                false
+            } finally {
+                VaultCryptoEngine.zeroize(dek)
+                VaultCryptoEngine.zeroizeChars(masterPassword)
+            }
+        }
+
+    override suspend fun changeMasterPassword(
+        currentPassword: CharArray,
+        newPassword: CharArray
+    ): Boolean = withContext(Dispatchers.Default) {
+        val meta = withContext(Dispatchers.IO) { preferencesStore.getCryptoMetadata() }
+        val currentParams = meta.kdfParams ?: return@withContext false
+        val currentWrappedDek = meta.wrappedDek ?: return@withContext false
+
+        var dek: ByteArray? = null
+        return@withContext try {
+            dek = VaultCryptoEngine.unwrapKeyWithMasterPassword(
+                currentWrappedDek,
+                currentPassword,
+                currentParams
+            )
+            val newParams = VaultCryptoEngine.createKdfParams()
+            val newWrappedDek = VaultCryptoEngine.wrapKeyWithMasterPassword(dek, newPassword, newParams)
+            val bootCount = biometricManager.currentBootCount()
+            withContext(Dispatchers.IO) {
+                preferencesStore.updateMasterPasswordWrapping(newParams, newWrappedDek, bootCount)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        } finally {
+            VaultCryptoEngine.zeroize(dek)
+            VaultCryptoEngine.zeroizeChars(currentPassword)
+            VaultCryptoEngine.zeroizeChars(newPassword)
+        }
+    }
+
+    override suspend fun enableBiometric(cipher: Cipher) = withContext(Dispatchers.IO) {
+        val wrappedBlob = sessionManager.withDek { dek ->
+            biometricManager.encryptDekWithAuthenticatedCipher(dek, cipher)
+        }
+        preferencesStore.saveBiometricEnrollment(wrappedBlob)
+    }
+
+    override suspend fun unlockWithBiometric(cipher: Cipher): Boolean = withContext(Dispatchers.IO) {
+        if (requiresPostRebootMasterPassword()) return@withContext false
+        val meta = preferencesStore.getCryptoMetadata()
+        val bioWrapped = meta.biometricWrappedDek ?: return@withContext false
+        val wrappedDbKey = meta.wrappedDbKey ?: return@withContext false
+
+        var dek: ByteArray? = null
+        var dbKey: ByteArray? = null
+        return@withContext try {
+            dek = biometricManager.decryptDekWithAuthenticatedCipher(bioWrapped, cipher)
+            dbKey = VaultCryptoEngine.decryptAesGcm(wrappedDbKey, dek, DB_KEY_AAD)
+            openDatabase(dbKey)
+            activeDatabase?.vaultItemDao()?.countAll()
+            sessionManager.openSession(dek, dbKey)
+            true
+        } catch (_: Exception) {
+            closeDatabase()
+            false
+        } finally {
+            VaultCryptoEngine.zeroize(dek, dbKey)
+        }
+    }
+
+    override suspend fun disableBiometric() = withContext(Dispatchers.IO) {
+        biometricManager.deleteKeyIfExists()
+        preferencesStore.clearBiometricEnrollment()
+    }
+
+    override fun lockVault() {
+        sessionManager.lock()
+        closeDatabase()
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override fun observeSummaries(): Flow<List<VaultItemSummary>> {
+        return sessionManager.lockState.flatMapLatest { state ->
+            val db = activeDatabase
+            if (state != VaultLockState.UNLOCKED || db == null) {
+                flowOf(emptyList())
+            } else {
+                db.vaultItemDao().observeAll().map { entities ->
+                    entities.map { entity ->
+                        VaultItemSummary(
+                            id = entity.id,
+                            category = VaultCategory.valueOf(entity.category),
+                            title = entity.title,
+                            subtitle = entity.subtitleIndex,
+                            isFavorite = entity.isFavorite,
+                            createdAt = entity.createdAt,
+                            updatedAt = entity.updatedAt
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    override suspend fun getDecryptedItem(id: String): DecryptedVaultItem? = withContext(Dispatchers.IO) {
+        val db = activeDatabase ?: return@withContext null
+        val entity = db.vaultItemDao().getById(id) ?: return@withContext null
+        decryptEntity(entity)
+    }
+
+    override suspend fun getAllDecryptedItems(): List<DecryptedVaultItem> = withContext(Dispatchers.IO) {
+        val db = activeDatabase ?: return@withContext emptyList()
+        db.vaultItemDao().getAllOnce().map { decryptEntity(it) }
+    }
+
+    override suspend fun saveItem(
+        id: String?,
+        payload: VaultSecretPayload,
+        isFavorite: Boolean
+    ): String = withContext(Dispatchers.IO) {
+        val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
+        val now = System.currentTimeMillis()
+        val itemId = id ?: UUID.randomUUID().toString()
+        val existingCreatedAt = if (id != null) db.vaultItemDao().getById(id)?.createdAt ?: now else now
+        val entity = encryptToEntity(
+            id = itemId,
+            payload = payload,
+            isFavorite = isFavorite,
+            createdAt = existingCreatedAt,
+            updatedAt = now
+        )
+        db.vaultItemDao().upsert(entity)
+        itemId
+    }
+
+    override suspend fun toggleFavorite(id: String, isFavorite: Boolean) = withContext(Dispatchers.IO) {
+        val db = activeDatabase ?: return@withContext
+        db.vaultItemDao().updateFavorite(id, isFavorite, System.currentTimeMillis())
+    }
+
+    override suspend fun deleteItem(id: String) = withContext(Dispatchers.IO) {
+        val db = activeDatabase ?: return@withContext
+        db.vaultItemDao().deleteById(id)
+    }
+
+    override suspend fun replaceAllItems(items: List<DecryptedVaultItem>) = withContext(Dispatchers.IO) {
+        val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
+        val entities = items.map { item ->
+            encryptToEntity(
+                id = item.id,
+                payload = item.payload,
+                isFavorite = item.isFavorite,
+                createdAt = item.createdAt,
+                updatedAt = item.updatedAt
+            )
+        }
+        db.withTransaction {
+            db.vaultItemDao().deleteAll()
+            db.vaultItemDao().upsertAll(entities)
+        }
+    }
+
+    private fun encryptToEntity(
+        id: String,
+        payload: VaultSecretPayload,
+        isFavorite: Boolean,
+        createdAt: Long,
+        updatedAt: Long
+    ): VaultItemEntity {
+        val category = payload.category()
+        val (title, subtitle) = payload.nonSecretDisplayMetadata()
+        val aad = "$id:${category.name}".toByteArray(StandardCharsets.UTF_8)
+        val plaintext = json.encodeToString(payload).toByteArray(StandardCharsets.UTF_8)
+        val blob = try {
+            sessionManager.withDek { dek ->
+                VaultCryptoEngine.encryptAesGcm(plaintext, dek, aad)
+            }
+        } finally {
+            VaultCryptoEngine.zeroize(plaintext)
+        }
+
+        return VaultItemEntity(
+            id = id,
+            category = category.name,
+            title = title,
+            subtitleIndex = subtitle,
+            isFavorite = isFavorite,
+            encryptedPayload = Base64.decode(blob.ciphertextBase64),
+            payloadNonce = Base64.decode(blob.nonceBase64),
+            createdAt = createdAt,
+            updatedAt = updatedAt
+        )
+    }
+
+    private fun decryptEntity(entity: VaultItemEntity): DecryptedVaultItem {
+        val category = VaultCategory.valueOf(entity.category)
+        val aad = "${entity.id}:${category.name}".toByteArray(StandardCharsets.UTF_8)
+        val blob = EncryptedBlob(
+            ciphertextBase64 = Base64.toBase64String(entity.encryptedPayload),
+            nonceBase64 = Base64.toBase64String(entity.payloadNonce)
+        )
+        val plaintext = sessionManager.withDek { dek ->
+            VaultCryptoEngine.decryptAesGcm(blob, dek, aad)
+        }
+        return try {
+            val payload = json.decodeFromString<VaultSecretPayload>(
+                String(plaintext, StandardCharsets.UTF_8)
+            )
+            DecryptedVaultItem(
+                id = entity.id,
+                category = category,
+                title = entity.title,
+                subtitle = entity.subtitleIndex,
+                isFavorite = entity.isFavorite,
+                createdAt = entity.createdAt,
+                updatedAt = entity.updatedAt,
+                payload = payload
+            )
+        } finally {
+            VaultCryptoEngine.zeroize(plaintext)
+        }
+    }
+
+    private fun openDatabase(dbKey: ByteArray) {
+        closeDatabase()
+        val factory = customOpenHelperFactoryProvider?.invoke(dbKey)
+        activeDatabase = VaultRoomDatabase.openEncrypted(
+            context = context,
+            passphraseBytes = dbKey,
+            customFactory = factory
+        )
+    }
+
+    private fun closeDatabase() {
+        activeDatabase?.close()
+        activeDatabase = null
+    }
+
+    companion object {
+        private val DB_KEY_AAD = "vaultmint-dbkey-v1".toByteArray(StandardCharsets.UTF_8)
+    }
+}

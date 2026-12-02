@@ -1,0 +1,413 @@
+package com.example.navigation
+
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.NavDestination.Companion.hierarchy
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.toRoute
+import com.example.VaultMintContainer
+import com.example.VaultViewModel
+import com.example.core.security.VaultLockState
+import com.example.data.models.VaultCategory
+import com.example.features.authenticator.AuthenticatorScreen
+import com.example.features.authenticator.QrScannerScreen
+import com.example.features.dashboard.HomeDashboardScreen
+import com.example.features.generator.PasswordGeneratorScreen
+import com.example.features.lock.OnboardingSetupScreen
+import com.example.features.lock.VaultLockScreen
+import com.example.features.settings.SettingsScreen
+import com.example.features.vault.VaultItemDetailScreen
+import com.example.features.vault.VaultItemEditorScreen
+import com.example.features.vault.VaultListScreen
+import com.example.ui.components.FlagSecureEffect
+import kotlinx.serialization.Serializable
+
+@Serializable
+object HomeRoute
+
+@Serializable
+object VaultRoute
+
+@Serializable
+object AuthenticatorRoute
+
+@Serializable
+object SettingsRoute
+
+@Serializable
+data class ItemDetailRoute(val itemId: String)
+
+@Serializable
+data class ItemEditorRoute(
+    val itemId: String? = null,
+    val initialCategoryName: String = VaultCategory.PASSWORD.name
+)
+
+@Serializable
+object PasswordGeneratorRoute
+
+@Serializable
+object QrScannerRoute
+
+private data class TopLevelTab<T : Any>(
+    val route: T,
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String
+)
+
+private val TOP_LEVEL_TABS = listOf(
+    TopLevelTab(HomeRoute, "Home", Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
+    TopLevelTab(VaultRoute, "Vault", Icons.Filled.Lock, Icons.Outlined.Lock, "nav_vault"),
+    TopLevelTab(AuthenticatorRoute, "Authenticator", Icons.Filled.VerifiedUser, Icons.Outlined.VerifiedUser, "nav_authenticator"),
+    TopLevelTab(SettingsRoute, "Settings", Icons.Filled.Settings, Icons.Outlined.Settings, "nav_settings")
+)
+
+@Composable
+fun VaultMintAppRoot(
+    container: VaultMintContainer,
+    viewModel: VaultViewModel
+) {
+    val lockState by viewModel.lockState.collectAsStateWithLifecycle()
+    val securityPrefs by viewModel.securityPrefs.collectAsStateWithLifecycle()
+    val authError by viewModel.authError.collectAsStateWithLifecycle()
+    val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val requiresPostReboot by viewModel.requiresPostRebootMasterPassword.collectAsStateWithLifecycle()
+    val biometricCapability by viewModel.biometricCapability.collectAsStateWithLifecycle()
+
+    when (lockState) {
+        VaultLockState.UNINITIALIZED -> {
+            OnboardingSetupScreen(
+                isBusy = isBusy,
+                errorMessage = authError,
+                onCreateVault = viewModel::createVault
+            )
+        }
+
+        VaultLockState.LOCKED -> {
+            VaultLockScreen(
+                container = container,
+                biometricEnabled = securityPrefs.biometricEnabled,
+                biometricCapability = biometricCapability,
+                requiresPostRebootMasterPassword = requiresPostReboot,
+                isBusy = isBusy,
+                errorMessage = authError,
+                onUnlockMasterPassword = viewModel::unlockWithMasterPassword,
+                onLoadBiometricCryptoObject = viewModel::getBiometricUnlockCryptoObject,
+                onBiometricAuthenticated = viewModel::unlockWithBiometricCipher
+            )
+        }
+
+        VaultLockState.UNLOCKED -> {
+            UnlockedVaultShell(container = container, viewModel = viewModel)
+        }
+    }
+}
+
+@Composable
+private fun UnlockedVaultShell(
+    container: VaultMintContainer,
+    viewModel: VaultViewModel
+) {
+    FlagSecureEffect(true)
+
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentDestination = backStackEntry?.destination
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+    LaunchedEffect(statusMessage) {
+        statusMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearStatusMessage()
+        }
+    }
+
+    val securityPrefs by viewModel.securityPrefs.collectAsStateWithLifecycle()
+    val backupStatus by viewModel.backupStatus.collectAsStateWithLifecycle()
+    val metrics by viewModel.dashboardMetrics.collectAsStateWithLifecycle()
+    val favorites by viewModel.favoriteSummaries.collectAsStateWithLifecycle()
+    val recentItems by viewModel.recentSummaries.collectAsStateWithLifecycle()
+    val filteredSummaries by viewModel.filteredSummaries.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
+    val favoritesOnly by viewModel.favoritesOnly.collectAsStateWithLifecycle()
+    val authenticatorItems by viewModel.authenticatorLiveItems.collectAsStateWithLifecycle()
+    val biometricCapability by viewModel.biometricCapability.collectAsStateWithLifecycle()
+    val driveHistory by viewModel.driveHistory.collectAsStateWithLifecycle()
+    val pendingRestore by viewModel.pendingRestore.collectAsStateWithLifecycle()
+    val unlockEpoch by container.sessionManager.unlockEpoch.collectAsStateWithLifecycle()
+
+    val isTopLevel = currentDestination?.let { dest ->
+        dest.hasRoute<HomeRoute>() ||
+            dest.hasRoute<VaultRoute>() ||
+            dest.hasRoute<AuthenticatorRoute>() ||
+            dest.hasRoute<SettingsRoute>()
+    } ?: true
+
+    val showFab = currentDestination?.let { dest ->
+        dest.hasRoute<HomeRoute>() || dest.hasRoute<VaultRoute>()
+    } ?: false
+
+    fun navigateTopLevel(route: Any) {
+        viewModel.recordActivity()
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 600.dp
+
+        Scaffold(
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            floatingActionButton = {
+                if (showFab) {
+                    FloatingActionButton(
+                        onClick = {
+                            val defaultCat = selectedCategory ?: VaultCategory.PASSWORD
+                            navController.navigate(ItemEditorRoute(initialCategoryName = defaultCat.name))
+                        },
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.testTag("fab_add_vault_item")
+                    ) {
+                        Icon(Icons.Outlined.Add, contentDescription = "Add Vault Item")
+                    }
+                }
+            },
+            bottomBar = {
+                if (!useRail && isTopLevel) {
+                    NavigationBar {
+                        TOP_LEVEL_TABS.forEach { tab ->
+                            val selected = currentDestination?.hierarchy?.any {
+                                it.hasRoute(tab.route::class)
+                            } == true
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { navigateTopLevel(tab.route) },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = tab.label
+                                    )
+                                },
+                                label = { Text(tab.label) },
+                                modifier = Modifier.testTag(tab.testTag)
+                            )
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (useRail && isTopLevel) {
+                    NavigationRail {
+                        TOP_LEVEL_TABS.forEach { tab ->
+                            val selected = currentDestination?.hierarchy?.any {
+                                it.hasRoute(tab.route::class)
+                            } == true
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { navigateTopLevel(tab.route) },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = tab.label
+                                    )
+                                },
+                                label = { Text(tab.label) },
+                                modifier = Modifier.testTag(tab.testTag)
+                            )
+                        }
+                    }
+                }
+
+                NavHost(
+                    navController = navController,
+                    startDestination = HomeRoute,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    composable<HomeRoute> {
+                        HomeDashboardScreen(
+                            metrics = metrics,
+                            favorites = favorites,
+                            recentItems = recentItems,
+                            securityPrefs = securityPrefs,
+                            backupStatus = backupStatus,
+                            onLockVault = viewModel::lockVault,
+                            onAddItem = { navController.navigate(ItemEditorRoute()) },
+                            onOpenGenerator = { navController.navigate(PasswordGeneratorRoute) },
+                            onOpenQrScanner = { navController.navigate(QrScannerRoute) },
+                            onOpenBackupSettings = { navigateTopLevel(SettingsRoute) },
+                            onOpenItem = { id -> navController.navigate(ItemDetailRoute(id)) }
+                        )
+                    }
+
+                    composable<VaultRoute> {
+                        VaultListScreen(
+                            items = filteredSummaries,
+                            searchQuery = searchQuery,
+                            selectedCategory = selectedCategory,
+                            favoritesOnly = favoritesOnly,
+                            onSearchChange = viewModel::setSearchQuery,
+                            onSelectCategory = viewModel::setSelectedCategory,
+                            onToggleFavoritesOnly = viewModel::setFavoritesOnly,
+                            onToggleItemFavorite = viewModel::toggleFavorite,
+                            onOpenItem = { id -> navController.navigate(ItemDetailRoute(id)) }
+                        )
+                    }
+
+                    composable<AuthenticatorRoute> {
+                        AuthenticatorScreen(
+                            items = authenticatorItems,
+                            onScanQr = { navController.navigate(QrScannerRoute) },
+                            onAddManualAccount = { account ->
+                                viewModel.saveItem(null, account, isFavorite = false)
+                            },
+                            onAddFromUri = viewModel::addAuthenticatorFromUri,
+                            onCopyCode = viewModel::copySecret,
+                            onOpenAccount = { id -> navController.navigate(ItemDetailRoute(id)) }
+                        )
+                    }
+
+                    composable<SettingsRoute> {
+                        SettingsScreen(
+                            container = container,
+                            prefs = securityPrefs,
+                            biometricCapability = biometricCapability,
+                            backupStatus = backupStatus,
+                            driveHistory = driveHistory,
+                            pendingRestore = pendingRestore,
+                            onSetThemeMode = viewModel::setThemeMode,
+                            onSetAutoLock = viewModel::setAutoLockTimeout,
+                            onSetLockOnBackground = viewModel::setLockOnBackground,
+                            onSetRequireReauth = viewModel::setRequireReauthOnReveal,
+                            onSetClipboardTimeout = viewModel::setClipboardTimeout,
+                            onEnableBiometricCipher = viewModel::enableBiometricWithCipher,
+                            onDisableBiometric = viewModel::disableBiometric,
+                            onChangeMasterPassword = viewModel::changeMasterPassword,
+                            onExportBackupToUri = viewModel::exportEncryptedBackupToUri,
+                            onPrepareRestoreFromUri = viewModel::prepareRestoreFromUri,
+                            onDecryptPendingRestore = viewModel::decryptPendingRestore,
+                            onConfirmPendingRestore = viewModel::confirmPendingRestore,
+                            onCancelPendingRestore = viewModel::cancelPendingRestore,
+                            onRequestDriveAuth = viewModel::requestDriveAuthorization,
+                            onDriveConsentResult = viewModel::handleDriveConsentIntentResult,
+                            onDriveConnectedDirect = viewModel::completeDriveConnection,
+                            onDisconnectDrive = viewModel::disconnectDrive,
+                            onUploadDriveBackup = viewModel::uploadEncryptedDriveBackup,
+                            onRefreshDriveHistory = { viewModel.refreshDriveBackupHistory() },
+                            onDownloadDriveBackup = viewModel::downloadDriveBackupForRestore,
+                            onShowMessage = viewModel::showMessage
+                        )
+                    }
+
+                    composable<ItemDetailRoute> { entry ->
+                        val args = entry.toRoute<ItemDetailRoute>()
+                        VaultItemDetailScreen(
+                            itemId = args.itemId,
+                            container = container,
+                            requireReauthOnReveal = securityPrefs.requireReauthOnReveal,
+                            biometricEnabled = securityPrefs.biometricEnabled,
+                            biometricCapability = biometricCapability,
+                            unlockEpoch = unlockEpoch,
+                            loadItem = viewModel::loadDecryptedItem,
+                            verifyMasterPassword = viewModel::verifyMasterPassword,
+                            onToggleFavorite = viewModel::toggleFavorite,
+                            onToggleRecoveryCodeUsed = viewModel::toggleRecoveryCodeUsed,
+                            onCopySecret = viewModel::copySecret,
+                            onEdit = { id ->
+                                navController.navigate(ItemEditorRoute(itemId = id))
+                            },
+                            onDelete = { id ->
+                                viewModel.deleteItem(id) { navController.popBackStack() }
+                            },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<ItemEditorRoute> { entry ->
+                        val args = entry.toRoute<ItemEditorRoute>()
+                        val initialCategory = runCatching {
+                            VaultCategory.valueOf(args.initialCategoryName)
+                        }.getOrDefault(VaultCategory.PASSWORD)
+
+                        VaultItemEditorScreen(
+                            existingItemId = args.itemId,
+                            initialCategory = initialCategory,
+                            loadItem = viewModel::loadDecryptedItem,
+                            onSave = { id, payload, fav ->
+                                viewModel.saveItem(id, payload, fav) {
+                                    navController.popBackStack()
+                                }
+                            },
+                            onCancel = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<PasswordGeneratorRoute> {
+                        PasswordGeneratorScreen(
+                            onCopyPassword = { pw -> viewModel.copySecret("Generated Password", pw) },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<QrScannerRoute> {
+                        QrScannerScreen(
+                            onQrScanned = viewModel::addAuthenticatorFromUri,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
