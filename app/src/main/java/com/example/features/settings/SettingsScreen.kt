@@ -11,6 +11,8 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,6 +31,7 @@ import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LockReset
@@ -65,6 +68,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
+import com.example.PendingCsvImportState
 import com.example.PendingRestoreState
 import com.example.R
 import com.example.VaultMintContainer
@@ -77,6 +81,7 @@ import com.example.data.models.BackupSyncState
 import com.example.data.models.ClipboardTimeout
 import com.example.data.models.ThemeMode
 import com.example.data.models.VaultBackupStatus
+import com.example.ui.components.CsvImportConfirmationDialog
 import com.example.ui.components.MasterPasswordPromptDialog
 import com.example.ui.components.RestoreConfirmationDialog
 import com.example.ui.components.VaultCard
@@ -84,6 +89,7 @@ import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     container: VaultMintContainer,
@@ -92,6 +98,7 @@ fun SettingsScreen(
     backupStatus: VaultBackupStatus,
     driveHistory: List<BackupHistoryEntry>,
     pendingRestore: PendingRestoreState?,
+    pendingCsvImport: PendingCsvImportState? = null,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetAutoLock: (AutoLockTimeout) -> Unit,
     onSetLockOnBackground: (Boolean) -> Unit,
@@ -104,8 +111,11 @@ fun SettingsScreen(
     onExportBackupToUri: (Uri, String) -> Unit,
     onPrepareRestoreFromUri: (Uri) -> Unit,
     onDecryptPendingRestore: (String) -> Unit,
-    onConfirmPendingRestore: () -> Unit,
+    onConfirmPendingRestore: (Boolean) -> Unit,
     onCancelPendingRestore: () -> Unit,
+    onPrepareCsvImportFromUri: (Uri) -> Unit = {},
+    onConfirmPendingCsvImport: () -> Unit = {},
+    onCancelPendingCsvImport: () -> Unit = {},
     onBeginExternalFlow: () -> Unit,
     onEndExternalFlow: () -> Unit,
     onRequestDriveAuth: suspend (Activity?) -> DriveAuthOutcome,
@@ -152,6 +162,15 @@ fun SettingsScreen(
         onEndExternalFlow()
         if (uri != null) {
             onPrepareRestoreFromUri(uri)
+        }
+    }
+
+    val openCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        onEndExternalFlow()
+        if (uri != null) {
+            onPrepareCsvImportFromUri(uri)
         }
     }
 
@@ -212,6 +231,15 @@ fun SettingsScreen(
                 onConfirmRestore = onConfirmPendingRestore
             )
         }
+    }
+
+    pendingCsvImport?.let { csvState ->
+        CsvImportConfirmationDialog(
+            sourceLabel = csvState.sourceLabel,
+            preview = csvState.preview,
+            onDismiss = onCancelPendingCsvImport,
+            onConfirmImport = onConfirmPendingCsvImport
+        )
     }
 
     if (showBackupVersionsDialog) {
@@ -517,7 +545,7 @@ fun SettingsScreen(
                 HorizontalDivider(Modifier.padding(vertical = 10.dp))
                 Text("Auto-Lock Timeout", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(6.dp))
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -525,7 +553,8 @@ fun SettingsScreen(
                         AutoLockTimeout.IMMEDIATE,
                         AutoLockTimeout.ONE_MINUTE,
                         AutoLockTimeout.FIVE_MINUTES,
-                        AutoLockTimeout.FIFTEEN_MINUTES
+                        AutoLockTimeout.FIFTEEN_MINUTES,
+                        AutoLockTimeout.THIRTY_MINUTES
                     ).forEach { timeout ->
                         FilterChip(
                             selected = prefs.autoLockTimeout == timeout,
@@ -537,6 +566,7 @@ fun SettingsScreen(
                                         AutoLockTimeout.ONE_MINUTE -> "1m"
                                         AutoLockTimeout.FIVE_MINUTES -> "5m"
                                         AutoLockTimeout.FIFTEEN_MINUTES -> "15m"
+                                        AutoLockTimeout.THIRTY_MINUTES -> "30m"
                                         AutoLockTimeout.NEVER -> "Off"
                                     }
                                 )
@@ -789,6 +819,35 @@ fun SettingsScreen(
                         Spacer(Modifier.width(6.dp))
                         Text("Restore")
                     }
+                }
+
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                Text("Import Passwords (Chrome / Bitwarden CSV)", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Import passwords, 2FA keys, and secure notes exported as CSV from Google Chrome or Bitwarden and merge them safely into your vault.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = {
+                        onBeginExternalFlow()
+                        openCsvLauncher.launch(
+                            arrayOf(
+                                "text/csv",
+                                "text/comma-separated-values",
+                                "application/csv",
+                                "text/plain",
+                                "*/*"
+                            )
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("import_csv_button")
+                ) {
+                    Icon(Icons.Outlined.FileUpload, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Import CSV")
                 }
             }
         }

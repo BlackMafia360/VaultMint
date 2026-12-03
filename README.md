@@ -40,9 +40,10 @@ VaultMint is a lightweight, privacy-first native Android password manager and TO
 - **Cryptographic Password & Passphrase Generator**
   - Powered by `java.security.SecureRandom` with Fisher-Yates shuffling
   - Dual modes: **Random Password** (8–64 characters) and memorable **Diceware Passphrase** (3–10 words, customizable separator, capitalization, and random digit)
-- **Portable Encrypted Backups & Google Drive Integration**
+- **Portable Encrypted Backups, CSV Import & Google Drive Integration**
   - Self-contained `.vmvault` encrypted format (Argon2id + AES-256-GCM), recoverable on any new device using only your Master Password
-  - Local Storage Access Framework (SAF) export and user-confirmed restore preview
+  - **Merge or Replace Restore**: safely merge `.vmvault` snapshots into your existing vault (skipping duplicates) or replace the vault outright
+  - **Chrome & Bitwarden CSV Importer**: zero-permission file-picker import for Google Chrome Passwords CSV and Bitwarden CSV (including logins, notes, folders, and 2FA TOTP secrets)
   - Google Drive `appDataFolder` backup integration via `AuthorizationClient` and `WorkManager`
 - **Optional Android Autofill Service**
   - Matches saved logins and 2FA codes by web domain or app package after authentication

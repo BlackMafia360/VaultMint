@@ -350,6 +350,7 @@ private fun UnlockedVaultShell(
                         val backupStatus by viewModel.backupStatus.collectAsStateWithLifecycle()
                         val driveHistory by viewModel.driveHistory.collectAsStateWithLifecycle()
                         val pendingRestore by viewModel.pendingRestore.collectAsStateWithLifecycle()
+                        val pendingCsvImport by viewModel.pendingCsvImport.collectAsStateWithLifecycle()
                         val trashSummaries by viewModel.trashSummaries.collectAsStateWithLifecycle()
 
                         SettingsScreen(
@@ -359,6 +360,7 @@ private fun UnlockedVaultShell(
                             backupStatus = backupStatus,
                             driveHistory = driveHistory,
                             pendingRestore = pendingRestore,
+                            pendingCsvImport = pendingCsvImport,
                             onSetThemeMode = viewModel::setThemeMode,
                             onSetAutoLock = viewModel::setAutoLockTimeout,
                             onSetLockOnBackground = viewModel::setLockOnBackground,
@@ -373,6 +375,9 @@ private fun UnlockedVaultShell(
                             onDecryptPendingRestore = viewModel::decryptPendingRestore,
                             onConfirmPendingRestore = viewModel::confirmPendingRestore,
                             onCancelPendingRestore = viewModel::cancelPendingRestore,
+                            onPrepareCsvImportFromUri = viewModel::prepareCsvImportFromUri,
+                            onConfirmPendingCsvImport = viewModel::confirmPendingCsvImport,
+                            onCancelPendingCsvImport = viewModel::cancelPendingCsvImport,
                             onBeginExternalFlow = viewModel::beginExternalSystemFlow,
                             onEndExternalFlow = viewModel::endExternalSystemFlow,
                             onRequestDriveAuth = viewModel::requestDriveAuthorization,

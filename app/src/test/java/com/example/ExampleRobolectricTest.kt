@@ -294,4 +294,103 @@ class ExampleRobolectricTest {
             context.deleteDatabase(dbName)
         }
     }
+
+    @Test
+    fun `repository mergeItems keeps existing items updates newer matching ids and skips duplicates`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.deleteDatabase(VaultRoomDatabase.DATABASE_NAME)
+        val prefs = com.example.data.local.VaultPreferencesStore(context)
+        val session = com.example.core.security.VaultSessionManager()
+        val bio = com.example.core.biometric.KeystoreBiometricManager(context)
+        val repo = com.example.data.repository.VaultRepositoryImpl(
+            context = context,
+            preferencesStore = prefs,
+            sessionManager = session,
+            biometricManager = bio,
+            customOpenHelperFactoryProvider = { FrameworkSQLiteOpenHelperFactory() }
+        )
+
+        try {
+            repo.initializeVault("StrongMaster!123".toCharArray())
+            val existingId = repo.saveItem(
+                id = null,
+                payload = com.example.data.models.VaultSecretPayload.PasswordAccount(
+                    serviceName = "ExistingApp",
+                    username = "local_user",
+                    password = "OldPassword!1",
+                    websiteUrl = "https://existing.example.com"
+                ),
+                isFavorite = false
+            )
+            val existingBefore = repo.getDecryptedItem(existingId)!!
+
+            val incoming = listOf(
+                // Duplicate of ExistingApp (different UUID, same content) -> should skip
+                com.example.data.models.DecryptedVaultItem(
+                    id = "dup-id",
+                    category = com.example.data.models.VaultCategory.PASSWORD,
+                    title = "ExistingApp",
+                    subtitle = "local_user",
+                    isFavorite = false,
+                    createdAt = 100L,
+                    updatedAt = 200L,
+                    payload = com.example.data.models.VaultSecretPayload.PasswordAccount(
+                        serviceName = "ExistingApp",
+                        username = "local_user",
+                        password = "OldPassword!1",
+                        websiteUrl = "https://www.existing.example.com/login"
+                    )
+                ),
+                // Matching ID with newer updatedAt -> should update when updateIfNewerById = true
+                com.example.data.models.DecryptedVaultItem(
+                    id = existingId,
+                    category = com.example.data.models.VaultCategory.PASSWORD,
+                    title = "ExistingApp",
+                    subtitle = "local_user",
+                    isFavorite = true,
+                    createdAt = existingBefore.createdAt,
+                    updatedAt = existingBefore.updatedAt + 5_000L,
+                    payload = com.example.data.models.VaultSecretPayload.PasswordAccount(
+                        serviceName = "ExistingApp",
+                        username = "local_user",
+                        password = "NewRotatedPassword!2",
+                        websiteUrl = "https://existing.example.com"
+                    )
+                ),
+                // Brand new CSV/Backup entry -> should add
+                com.example.data.models.DecryptedVaultItem(
+                    id = "new-2fa-id",
+                    category = com.example.data.models.VaultCategory.AUTHENTICATOR,
+                    title = "GitHub",
+                    subtitle = "dev@example.test",
+                    isFavorite = false,
+                    createdAt = 1000L,
+                    updatedAt = 2000L,
+                    payload = com.example.data.models.VaultSecretPayload.AuthenticatorAccount(
+                        accountName = "dev@example.test",
+                        issuer = "GitHub",
+                        secretBase32 = "JBSWY3DPEHPK3PXP",
+                        folderName = "Work"
+                    )
+                )
+            )
+
+            val result = repo.mergeItems(incoming, updateIfNewerById = true)
+            assertEquals(1, result.addedCount)
+            assertEquals(1, result.updatedCount)
+            assertEquals(1, result.skippedCount)
+
+            val allAfter = repo.getAllDecryptedItems()
+            assertEquals(2, allAfter.size)
+            val updatedExisting = allAfter.first { it.id == existingId }
+            assertEquals(
+                "NewRotatedPassword!2",
+                (updatedExisting.payload as com.example.data.models.VaultSecretPayload.PasswordAccount).password
+            )
+            assertTrue(updatedExisting.isFavorite)
+        } finally {
+            repo.lockVault()
+            context.deleteDatabase(VaultRoomDatabase.DATABASE_NAME)
+        }
+    }
 }

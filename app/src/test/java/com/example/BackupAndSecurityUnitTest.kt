@@ -1,6 +1,8 @@
 package com.example
 
 import com.example.core.backup.BackupPackageManager
+import com.example.core.backup.CsvImportFormat
+import com.example.core.backup.CsvVaultImporter
 import com.example.core.crypto.Argon2KdfParams
 import com.example.core.security.VaultLockState
 import com.example.core.security.VaultSessionManager
@@ -230,5 +232,80 @@ class BackupAndSecurityUnitTest {
         )
         assertEquals(1, matchedOpenAi.size)
         assertEquals("totp-1", matchedOpenAi.first().id)
+    }
+
+    @Test
+    fun `chrome csv import handles utf8 bom quoted commas and 4-column legacy format`() {
+        val chromeCsv = "\uFEFFname,url,username,password,note\r\n" +
+            "ExampleBank,https://www.examplebank.com/login,user@example.test,Pass!123,\"Primary, \"\"checking\"\" note\"\r\n" +
+            ",https://portal.devsite.org:8443/auth,dev_admin,Secret#99,\r\n" +
+            "BlankEntry,https://empty.test,,,\r\n"
+
+        val preview = CsvVaultImporter.parseCsv(chromeCsv, nowMillis = 5000L)
+        assertEquals(CsvImportFormat.CHROME, preview.format)
+        assertEquals(2, preview.passwordCount)
+        assertEquals(0, preview.authenticatorCount)
+        assertEquals(1, preview.skippedRows)
+
+        val first = preview.items[0].payload as VaultSecretPayload.PasswordAccount
+        assertEquals("ExampleBank", first.serviceName)
+        assertEquals("user@example.test", first.email)
+        assertEquals("", first.username)
+        assertEquals("Pass!123", first.password)
+        assertEquals("Primary, \"checking\" note", first.notes)
+
+        val second = preview.items[1].payload as VaultSecretPayload.PasswordAccount
+        assertEquals("portal.devsite.org", second.serviceName)
+        assertEquals("dev_admin", second.username)
+
+        val legacy4Col = "name,url,username,password\nGitSite,https://git.example.com,coder,GitPass!42\n"
+        val legacyPreview = CsvVaultImporter.parseCsv(legacy4Col, nowMillis = 6000L)
+        assertEquals(CsvImportFormat.CHROME, legacyPreview.format)
+        assertEquals(1, legacyPreview.items.size)
+    }
+
+    @Test
+    fun `bitwarden csv import parses login multiline notes otpauth uri base32 totp and secure note`() {
+        val bitwardenCsv = """
+            folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp
+            Work,1,login,CloudPortal,"Line 1
+            Line ""2"" here",Team: Core,0,"https://cloud.example.com
+            https://sso.example.com",alice@work.test,WorkPass!77,otpauth://totp/CloudPortal:alice%40work.test?secret=JBSWY3DPEHPK3PXP&issuer=CloudPortal
+            Personal,0,login,RawTotpAccount,,,,https://app.raw.test,bob_raw,RawPass!88,JBSW Y3DP EHPK 3PXQ
+            Personal,1,note,Recovery Wallet Seed,"seed line one
+            seed line two",,,,,
+            Personal,0,card,VisaCard,"",,,,,
+        """.trimIndent()
+
+        val preview = CsvVaultImporter.parseCsv(bitwardenCsv, nowMillis = 9000L)
+        assertEquals(CsvImportFormat.BITWARDEN, preview.format)
+        assertEquals(2, preview.passwordCount)
+        assertEquals(2, preview.authenticatorCount)
+        assertEquals(1, preview.noteCount)
+        assertEquals(1, preview.skippedRows)
+        assertEquals(5, preview.items.size)
+
+        val cloudLogin = preview.items[0].payload as VaultSecretPayload.PasswordAccount
+        assertEquals("CloudPortal", cloudLogin.serviceName)
+        assertEquals("https://cloud.example.com", cloudLogin.websiteUrl)
+        assertEquals("alice@work.test", cloudLogin.email)
+        assertTrue(cloudLogin.notes.contains("Line \"2\" here"))
+        assertTrue(cloudLogin.notes.contains("https://sso.example.com"))
+        assertTrue(cloudLogin.notes.contains("Team: Core"))
+        assertTrue(preview.items[0].isFavorite)
+
+        val cloudTotp = preview.items[1].payload as VaultSecretPayload.AuthenticatorAccount
+        assertEquals("CloudPortal", cloudTotp.issuer)
+        assertEquals("Work", cloudTotp.folderName)
+        assertEquals("JBSWY3DPEHPK3PXP", cloudTotp.secretBase32)
+
+        val rawTotp = preview.items[3].payload as VaultSecretPayload.AuthenticatorAccount
+        assertEquals("JBSW Y3DP EHPK 3PXQ".replace(" ", ""), rawTotp.secretBase32)
+        assertEquals("Personal", rawTotp.folderName)
+
+        val noteItem = preview.items[4].payload as VaultSecretPayload.SecureNote
+        assertEquals("Recovery Wallet Seed", noteItem.title)
+        assertTrue(noteItem.content.contains("seed line two"))
+        assertEquals("Personal", noteItem.categoryLabel)
     }
 }

@@ -13,6 +13,7 @@ enum class AutoLockTimeout(val seconds: Long, val label: String) {
     ONE_MINUTE(60L, "1 minute"),
     FIVE_MINUTES(300L, "5 minutes"),
     FIFTEEN_MINUTES(900L, "15 minutes"),
+    THIRTY_MINUTES(1800L, "30 minutes"),
     NEVER(-1L, "Never (Manual Lock)")
 }
 
@@ -165,3 +166,12 @@ data class VaultBackupStatus(
     val lastRestoreTimestamp: Long? = null,
     val lastRestoreItemCount: Int? = null
 )
+
+data class MergeImportResult(
+    val addedCount: Int,
+    val updatedCount: Int,
+    val skippedCount: Int
+) {
+    val importedCount: Int get() = addedCount + updatedCount
+}
+

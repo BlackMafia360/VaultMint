@@ -4,11 +4,14 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.result.IntentSenderRequest
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.core.backup.BackupPackageManager
+import com.example.core.backup.CsvImportPreview
+import com.example.core.backup.CsvVaultImporter
 import com.example.core.backup.DriveAuthOutcome
 import com.example.core.backup.DriveBackupWorker
 import com.example.core.backup.ParsedBackupPreview
@@ -108,6 +111,11 @@ data class PendingRestoreState(
     val error: String? = null
 )
 
+data class PendingCsvImportState(
+    val sourceLabel: String,
+    val preview: CsvImportPreview
+)
+
 class VaultViewModel(
     private val appContext: Context,
     private val container: VaultMintContainer
@@ -154,6 +162,9 @@ class VaultViewModel(
 
     private val _pendingRestore = MutableStateFlow<PendingRestoreState?>(null)
     val pendingRestore: StateFlow<PendingRestoreState?> = _pendingRestore.asStateFlow()
+
+    private val _pendingCsvImport = MutableStateFlow<PendingCsvImportState?>(null)
+    val pendingCsvImport: StateFlow<PendingCsvImportState?> = _pendingCsvImport.asStateFlow()
 
     private var lastDriveAccessToken: String? = null
 
@@ -799,18 +810,38 @@ class VaultViewModel(
         }
     }
 
-    fun confirmPendingRestore() {
+    fun confirmPendingRestore(merge: Boolean = true) {
         val preview = _pendingRestore.value?.preview ?: return
         _isBusy.value = true
         viewModelScope.launch {
             try {
-                container.vaultRepository.replaceAllItems(preview.items)
-                container.preferencesStore.updateLastRestoreInfo(
-                    timestamp = System.currentTimeMillis(),
-                    itemCount = preview.items.size
-                )
-                _pendingRestore.value = null
-                _statusMessage.value = "Restore complete • ${preview.items.size} items restored to your vault."
+                if (merge) {
+                    val result = container.vaultRepository.mergeItems(
+                        items = preview.items,
+                        updateIfNewerById = true
+                    )
+                    registerImportedAuthFolders(preview.items)
+                    container.preferencesStore.updateLastRestoreInfo(
+                        timestamp = System.currentTimeMillis(),
+                        itemCount = result.importedCount
+                    )
+                    _pendingRestore.value = null
+                    _statusMessage.value = buildString {
+                        append("Merge restore complete • Added ${result.addedCount}")
+                        if (result.updatedCount > 0) append(", updated ${result.updatedCount}")
+                        if (result.skippedCount > 0) append(", skipped ${result.skippedCount} duplicate(s)")
+                        append(".")
+                    }
+                } else {
+                    container.vaultRepository.replaceAllItems(preview.items)
+                    registerImportedAuthFolders(preview.items)
+                    container.preferencesStore.updateLastRestoreInfo(
+                        timestamp = System.currentTimeMillis(),
+                        itemCount = preview.items.size
+                    )
+                    _pendingRestore.value = null
+                    _statusMessage.value = "Restore complete • ${preview.items.size} items restored to your vault."
+                }
             } catch (e: Exception) {
                 _statusMessage.value = e.localizedMessage ?: "Restore failed."
             } finally {
@@ -821,6 +852,94 @@ class VaultViewModel(
 
     fun cancelPendingRestore() {
         _pendingRestore.value = null
+    }
+
+    fun prepareCsvImportFromUri(uri: Uri) {
+        _isBusy.value = true
+        viewModelScope.launch {
+            try {
+                val (fileName, rawCsv) = withContext(Dispatchers.IO) {
+                    val resolvedName = resolveDisplayName(uri) ?: "Selected CSV file"
+                    val bytes = appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                        val maxBytes = 10 * 1024 * 1024
+                        val content = stream.readBytes()
+                        if (content.size > maxBytes) {
+                            throw IllegalArgumentException("CSV file exceeds 10 MB limit.")
+                        }
+                        content
+                    } ?: throw IllegalStateException("Unable to read selected CSV file")
+                    resolvedName to String(bytes, Charsets.UTF_8)
+                }
+                val preview = withContext(Dispatchers.Default) {
+                    CsvVaultImporter.parseCsv(rawCsv)
+                }
+                _pendingCsvImport.value = PendingCsvImportState(
+                    sourceLabel = fileName,
+                    preview = preview
+                )
+            } catch (e: Exception) {
+                _statusMessage.value = e.localizedMessage ?: "Could not read CSV file."
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun confirmPendingCsvImport() {
+        val pending = _pendingCsvImport.value ?: return
+        _isBusy.value = true
+        viewModelScope.launch {
+            try {
+                val result = container.vaultRepository.mergeItems(
+                    items = pending.preview.items,
+                    updateIfNewerById = false
+                )
+                registerImportedAuthFolders(pending.preview.items)
+                _pendingCsvImport.value = null
+                _statusMessage.value = buildString {
+                    append("CSV import complete • Added ${result.addedCount} item(s)")
+                    if (result.skippedCount > 0) append(", skipped ${result.skippedCount} duplicate(s)")
+                    append(".")
+                }
+            } catch (e: Exception) {
+                _statusMessage.value = e.localizedMessage ?: "CSV import failed."
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun cancelPendingCsvImport() {
+        _pendingCsvImport.value = null
+    }
+
+    private suspend fun registerImportedAuthFolders(items: List<DecryptedVaultItem>) {
+        items.asSequence()
+            .mapNotNull { (it.payload as? VaultSecretPayload.AuthenticatorAccount)?.folderName?.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+            .forEach { folder ->
+                runCatching { container.preferencesStore.addCustomAuthFolder(folder) }
+            }
+    }
+
+    private fun resolveDisplayName(uri: Uri): String? {
+        return runCatching {
+            appContext.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) cursor.getString(idx) else null
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
     }
 
     // --- Google Drive Backup ---

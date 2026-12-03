@@ -14,6 +14,7 @@ import com.example.core.security.VaultLockState
 import com.example.core.security.VaultSessionManager
 import com.example.data.local.VaultPreferencesStore
 import com.example.data.models.DecryptedVaultItem
+import com.example.data.models.MergeImportResult
 import com.example.data.models.VaultCategory
 import com.example.data.models.VaultItemSummary
 import com.example.data.models.VaultSecretPayload
@@ -424,6 +425,99 @@ class VaultRepositoryImpl(
                 db.vaultItemDao().upsertAll(entities)
             }
         }
+    }
+
+    override suspend fun mergeItems(
+        items: List<DecryptedVaultItem>,
+        updateIfNewerById: Boolean
+    ): MergeImportResult = withContext(Dispatchers.IO) {
+        if (items.isEmpty()) return@withContext MergeImportResult(0, 0, 0)
+        dbMutex.withLock {
+            val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
+            val dao = db.vaultItemDao()
+            val existingActive = dao.getAllOnce().map { decryptEntity(it) }
+            val existingById = existingActive.associateBy { it.id }
+            val knownFingerprints = existingActive.mapTo(HashSet()) { itemFingerprint(it) }
+
+            val entitiesToUpsert = ArrayList<VaultItemEntity>(items.size)
+            var addedCount = 0
+            var updatedCount = 0
+            var skippedCount = 0
+
+            for (incoming in items) {
+                val matchedById = existingById[incoming.id]
+                if (matchedById != null) {
+                    if (updateIfNewerById && incoming.updatedAt > matchedById.updatedAt) {
+                        entitiesToUpsert.add(
+                            encryptToEntity(
+                                id = matchedById.id,
+                                payload = incoming.payload,
+                                isFavorite = incoming.isFavorite || matchedById.isFavorite,
+                                createdAt = minOf(matchedById.createdAt, incoming.createdAt),
+                                updatedAt = incoming.updatedAt
+                            )
+                        )
+                        knownFingerprints.add(itemFingerprint(incoming))
+                        updatedCount++
+                    } else {
+                        skippedCount++
+                    }
+                    continue
+                }
+
+                val fp = itemFingerprint(incoming)
+                if (!knownFingerprints.add(fp)) {
+                    skippedCount++
+                    continue
+                }
+
+                val targetId = if (dao.getById(incoming.id) != null) {
+                    UUID.randomUUID().toString()
+                } else {
+                    incoming.id
+                }
+                entitiesToUpsert.add(
+                    encryptToEntity(
+                        id = targetId,
+                        payload = incoming.payload,
+                        isFavorite = incoming.isFavorite,
+                        createdAt = incoming.createdAt,
+                        updatedAt = incoming.updatedAt
+                    )
+                )
+                addedCount++
+            }
+
+            if (entitiesToUpsert.isNotEmpty()) {
+                db.withTransaction {
+                    dao.upsertAll(entitiesToUpsert)
+                }
+            }
+
+            MergeImportResult(
+                addedCount = addedCount,
+                updatedCount = updatedCount,
+                skippedCount = skippedCount
+            )
+        }
+    }
+
+    private fun itemFingerprint(item: DecryptedVaultItem): String = when (val p = item.payload) {
+        is VaultSecretPayload.PasswordAccount -> {
+            val host = p.websiteUrl.trim().lowercase()
+                .substringAfter("://", p.websiteUrl.trim().lowercase())
+                .substringBefore('/').substringBefore('?').substringBefore('#')
+                .substringBefore(':').removePrefix("www.")
+            "PW|${p.serviceName.trim().lowercase()}|${p.username.trim().lowercase()}|${p.email.trim().lowercase()}|${p.password}|$host"
+        }
+        is VaultSecretPayload.AuthenticatorAccount -> {
+            val cleanSecret = p.secretBase32.trim().replace(" ", "").replace("-", "").uppercase()
+            "TOTP|${p.issuer.trim().lowercase()}|${p.accountName.trim().lowercase()}|$cleanSecret"
+        }
+        is VaultSecretPayload.SecureNote -> {
+            "NOTE|${p.title.trim().lowercase()}|${p.content.trim()}"
+        }
+        else -> "${item.category.name}|${item.title.trim().lowercase()}|$p"
     }
 
     private fun encryptToEntity(

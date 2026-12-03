@@ -3,6 +3,7 @@ package com.example.ui.components
 import android.app.Activity
 import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -17,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Password
@@ -34,6 +36,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -52,6 +56,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.backup.CsvImportPreview
 import com.example.core.backup.ParsedBackupPreview
 import com.example.data.models.VaultCategory
 import com.example.ui.theme.MonoSecretStyle
@@ -272,12 +277,14 @@ fun RestoreConfirmationDialog(
     sourceLabel: String,
     preview: ParsedBackupPreview,
     onDismiss: () -> Unit,
-    onConfirmRestore: () -> Unit
+    onConfirmRestore: (merge: Boolean) -> Unit
 ) {
     val formattedDate = remember(preview.createdAtMillis) {
         DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
             .format(Date(preview.createdAtMillis))
     }
+    var mergeMode by remember { mutableStateOf(true) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Confirm Vault Restore") },
@@ -288,18 +295,141 @@ fun RestoreConfirmationDialog(
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Text(
-                    "Created: $formattedDate",
+                    "Created: $formattedDate • Items: ${preview.items.size}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.height(2.dp))
+
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { mergeMode = true }
+                        .testTag("restore_mode_merge")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        RadioButton(selected = mergeMode, onClick = { mergeMode = true })
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Merge with current vault (Recommended)", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                "Keeps existing items, adds missing items, updates newer IDs, and skips duplicates.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { mergeMode = false }
+                        .testTag("restore_mode_replace")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        RadioButton(selected = !mergeMode, onClick = { mergeMode = false })
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Replace entire vault", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                "Deletes all current local entries and restores only this backup snapshot.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirmRestore(mergeMode) },
+                modifier = Modifier.testTag("confirm_restore_button")
+            ) {
+                Text(if (mergeMode) "Merge & Restore" else "Replace & Restore")
+            }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+fun CsvImportConfirmationDialog(
+    sourceLabel: String,
+    preview: CsvImportPreview,
+    onDismiss: () -> Unit,
+    onConfirmImport: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Outlined.FileUpload,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = { Text("Import ${preview.format.displayName}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "File: $sourceLabel",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Ready to merge ${preview.items.size} item(s):",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (preview.passwordCount > 0) {
+                            Text("• ${preview.passwordCount} Password account(s)", style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (preview.authenticatorCount > 0) {
+                            Text("• ${preview.authenticatorCount} 2FA Authenticator key(s)", style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (preview.noteCount > 0) {
+                            Text("• ${preview.noteCount} Secure note(s)", style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (preview.skippedRows > 0) {
+                            Text(
+                                "• ${preview.skippedRows} empty/unsupported row(s) ignored",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
                 Text(
-                    "Items in backup: ${preview.items.size}",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.primary
+                    "Existing items in your vault stay untouched, and exact duplicates are skipped automatically.",
+                    style = MaterialTheme.typography.bodySmall
                 )
-                Spacer(Modifier.height(4.dp))
                 Text(
-                    "Restoring will replace your current local vault entries with the contents of this backup. This action cannot be undone.",
+                    "Security tip: Remember to delete the unencrypted .csv file from your device after importing.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error
                 )
@@ -307,10 +437,10 @@ fun RestoreConfirmationDialog(
         },
         confirmButton = {
             Button(
-                onClick = onConfirmRestore,
-                modifier = Modifier.testTag("confirm_restore_button")
+                onClick = onConfirmImport,
+                modifier = Modifier.testTag("confirm_csv_import_button")
             ) {
-                Text("Replace & Restore")
+                Text("Merge into Vault")
             }
         },
         dismissButton = {

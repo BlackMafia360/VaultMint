@@ -1,6 +1,7 @@
 package com.example.domain.repository
 
 import com.example.data.models.DecryptedVaultItem
+import com.example.data.models.MergeImportResult
 import com.example.data.models.VaultCategory
 import com.example.data.models.VaultItemSummary
 import com.example.data.models.VaultSecretPayload
@@ -44,6 +45,10 @@ interface VaultRepository {
     suspend fun permanentlyDeleteItem(id: String)
     suspend fun emptyTrash()
     suspend fun replaceAllItems(items: List<DecryptedVaultItem>)
+    suspend fun mergeItems(
+        items: List<DecryptedVaultItem>,
+        updateIfNewerById: Boolean = false
+    ): MergeImportResult
 }
 
 fun VaultSecretPayload.category(): VaultCategory = when (this) {
