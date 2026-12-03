@@ -27,11 +27,18 @@ data class CsvImportPreview(
 
 object CsvVaultImporter {
 
+    private const val MAX_ROWS = 10_000
+    private const val MAX_FIELD_CHARS = 32_768
+
     fun parseCsv(rawCsv: String, nowMillis: Long = System.currentTimeMillis()): CsvImportPreview {
         val cleanedInput = rawCsv.removePrefix("\uFEFF")
         require(cleanedInput.isNotBlank()) { "Selected CSV file is empty." }
+        require(!looksBinary(cleanedInput)) {
+            "This file does not appear to be a readable text CSV. Please export a .csv file from Google Chrome, Bitwarden, or another password manager."
+        }
 
-        val rows = parseCsvRows(cleanedInput)
+        val delimiter = detectDelimiter(cleanedInput)
+        val rows = parseCsvRows(cleanedInput, delimiter)
             .filter { row -> row.any { it.isNotBlank() } }
 
         require(rows.size >= 2) {
@@ -46,7 +53,7 @@ object CsvVaultImporter {
 
         val format = detectFormat(headerIndex)
         require(format != null) {
-            "Unrecognized CSV headers. Export passwords from Google Chrome or Bitwarden as a .csv file."
+            "Unrecognized CSV columns. Supported formats: Google Chrome (name, url, username, password) or Bitwarden CSV."
         }
 
         val items = mutableListOf<DecryptedVaultItem>()
@@ -100,6 +107,27 @@ object CsvVaultImporter {
             noteCount = noteCount,
             skippedRows = skippedRows
         )
+    }
+
+    private fun looksBinary(text: String): Boolean {
+        val sampleLimit = minOf(text.length, 4096)
+        if (sampleLimit == 0) return false
+        var controlChars = 0
+        for (i in 0 until sampleLimit) {
+            val ch = text[i]
+            if (ch == '\u0000' || ch == '\uFFFD') return true
+            if (ch.code < 0x20 && ch != '\n' && ch != '\r' && ch != '\t') {
+                controlChars++
+            }
+        }
+        return controlChars > sampleLimit / 20
+    }
+
+    private fun detectDelimiter(text: String): Char {
+        val firstLine = text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+        val commaCount = firstLine.count { it == ',' }
+        val semicolonCount = firstLine.count { it == ';' }
+        return if (commaCount == 0 && semicolonCount > 0) ';' else ','
     }
 
     private fun detectFormat(headerIndex: Map<String, Int>): CsvImportFormat? {
@@ -337,7 +365,7 @@ object CsvVaultImporter {
      * Strict RFC 4180 CSV parser supporting embedded newlines inside quoted fields,
      * escaped double quotes (`""`), CRLF/LF/CR line endings, and UTF-8 BOM.
      */
-    internal fun parseCsvRows(rawCsv: String): List<List<String>> {
+    internal fun parseCsvRows(rawCsv: String, delimiter: Char = ','): List<List<String>> {
         val rows = mutableListOf<List<String>>()
         var currentRow = mutableListOf<String>()
         val field = StringBuilder()
@@ -345,23 +373,46 @@ object CsvVaultImporter {
         var i = 0
         val length = rawCsv.length
 
+        fun appendChar(ch: Char) {
+            require(field.length < MAX_FIELD_CHARS) {
+                "CSV field is unexpectedly large and could not be imported safely."
+            }
+            field.append(ch)
+        }
+
+        fun finishRow() {
+            currentRow.add(field.toString())
+            field.clear()
+            require(rows.size < MAX_ROWS) {
+                "CSV exceeds the maximum supported limit of $MAX_ROWS rows."
+            }
+            rows.add(currentRow)
+            currentRow = mutableListOf()
+        }
+
         while (i < length) {
             val ch = rawCsv[i]
             if (inQuotes) {
                 if (ch == '"') {
                     if (i + 1 < length && rawCsv[i + 1] == '"') {
-                        field.append('"')
+                        appendChar('"')
                         i++
                     } else {
                         inQuotes = false
                     }
                 } else {
-                    field.append(ch)
+                    appendChar(ch)
                 }
             } else {
                 when (ch) {
-                    '"' -> inQuotes = true
-                    ',' -> {
+                    '"' -> {
+                        if (field.isEmpty()) {
+                            inQuotes = true
+                        } else {
+                            appendChar(ch)
+                        }
+                    }
+                    delimiter -> {
                         currentRow.add(field.toString())
                         field.clear()
                     }
@@ -369,26 +420,21 @@ object CsvVaultImporter {
                         if (i + 1 < length && rawCsv[i + 1] == '\n') {
                             i++
                         }
-                        currentRow.add(field.toString())
-                        field.clear()
-                        rows.add(currentRow)
-                        currentRow = mutableListOf()
+                        finishRow()
                     }
-                    '\n' -> {
-                        currentRow.add(field.toString())
-                        field.clear()
-                        rows.add(currentRow)
-                        currentRow = mutableListOf()
-                    }
-                    else -> field.append(ch)
+                    '\n' -> finishRow()
+                    else -> appendChar(ch)
                 }
             }
             i++
         }
 
+        require(!inQuotes) {
+            "Malformed CSV file: unclosed quotation mark detected."
+        }
+
         if (field.isNotEmpty() || currentRow.isNotEmpty()) {
-            currentRow.add(field.toString())
-            rows.add(currentRow)
+            finishRow()
         }
         return rows
     }

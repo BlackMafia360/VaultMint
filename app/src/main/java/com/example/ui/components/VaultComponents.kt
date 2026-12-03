@@ -452,6 +452,61 @@ fun CsvImportConfirmationDialog(
 }
 
 @Composable
+fun CsvImportErrorDialog(
+    sourceLabel: String,
+    errorMessage: String,
+    onDismiss: () -> Unit,
+    onTryAgain: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Outlined.FileUpload,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error
+            )
+        },
+        title = { Text("Could Not Import CSV") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "File: $sourceLabel",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = errorMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error
+                )
+                Text(
+                    text = "Your existing vault items and cloud backups were not affected. Export a .csv file from Google Chrome or Bitwarden and try again.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onTryAgain,
+                modifier = Modifier.testTag("retry_csv_import_button")
+            ) {
+                Text("Choose Another File")
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("dismiss_csv_error_button")
+            ) {
+                Text("Close")
+            }
+        }
+    )
+}
+
+@Composable
 fun FlagSecureEffect(enabled: Boolean = true) {
     val context = LocalContext.current
     DisposableEffect(context, enabled) {

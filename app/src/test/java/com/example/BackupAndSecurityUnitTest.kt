@@ -308,4 +308,43 @@ class BackupAndSecurityUnitTest {
         assertTrue(noteItem.content.contains("seed line two"))
         assertEquals("Personal", noteItem.categoryLabel)
     }
+
+    @Test
+    fun `csv import rejects binary arbitrary columns unclosed quotes and handles semicolon csv`() {
+        // Binary / null bytes rejected cleanly
+        val binaryEx = assertThrows(IllegalArgumentException::class.java) {
+            CsvVaultImporter.parseCsv("PK\u0003\u0004\u0000binary-zip-content")
+        }
+        assertTrue(binaryEx.message.orEmpty().contains("readable text CSV", ignoreCase = true))
+
+        // Arbitrary non-password CSV rejected cleanly
+        val arbitraryEx = assertThrows(IllegalArgumentException::class.java) {
+            CsvVaultImporter.parseCsv("full_name,phone,city\nRahim,01700000000,Dhaka\n")
+        }
+        assertTrue(arbitraryEx.message.orEmpty().contains("Unrecognized CSV columns", ignoreCase = true))
+
+        // Unclosed quote rejected cleanly without hanging
+        val unclosedEx = assertThrows(IllegalArgumentException::class.java) {
+            CsvVaultImporter.parseCsv("name,url,username,password\nSite,https://a.test,user,\"unclosed_pass\n")
+        }
+        assertTrue(unclosedEx.message.orEmpty().contains("unclosed quotation mark", ignoreCase = true))
+
+        // Mid-field quote in an unquoted field does not swallow following rows
+        val midFieldQuoteCsv = "name,url,username,password\n" +
+            "Shop,https://shop.test,user\"name,Pass!1\n" +
+            "Mail,https://mail.test,alice,Pass!2\n"
+        val midQuotePreview = CsvVaultImporter.parseCsv(midFieldQuoteCsv, nowMillis = 7000L)
+        assertEquals(2, midQuotePreview.items.size)
+
+        // Semicolon-delimited password export supported cleanly
+        val semicolonCsv = "name;url;username;password\nEuroSite;https://euro.example;hans;Pass!99\n"
+        val semiPreview = CsvVaultImporter.parseCsv(semicolonCsv, nowMillis = 8000L)
+        assertEquals(CsvImportFormat.CHROME, semiPreview.format)
+        assertEquals(1, semiPreview.items.size)
+        val euro = semiPreview.items.first().payload as VaultSecretPayload.PasswordAccount
+        assertEquals("EuroSite", euro.serviceName)
+        assertEquals("hans", euro.username)
+        assertEquals("Pass!99", euro.password)
+    }
 }
+

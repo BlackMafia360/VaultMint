@@ -580,5 +580,31 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("confirm_restore_all_trash").performClick()
         assertEquals(trashed.map { it.id }.toSet(), restoredIds)
     }
+
+    @Test
+    fun `csv import error dialog renders reason and supports choose another or dismiss`() {
+        var retried = false
+        var dismissed = false
+
+        composeTestRule.setContent {
+            VaultMintTheme {
+                com.example.ui.components.CsvImportErrorDialog(
+                    sourceLabel = "contacts.csv",
+                    errorMessage = "Unrecognized CSV columns.",
+                    onDismiss = { dismissed = true },
+                    onTryAgain = { retried = true }
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("File: contacts.csv").assertExists()
+        composeTestRule.onNodeWithText("Unrecognized CSV columns.").assertExists()
+        composeTestRule.onNodeWithTag("retry_csv_import_button").performClick()
+        assertTrue(retried)
+
+        composeTestRule.onNodeWithTag("dismiss_csv_error_button").performClick()
+        assertTrue(dismissed)
+    }
 }
+
 

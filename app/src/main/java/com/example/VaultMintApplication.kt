@@ -63,7 +63,7 @@ class VaultMintApplication : Application(), DefaultLifecycleObserver {
     override fun onStop(owner: LifecycleOwner) {
         appScope.launch {
             val prefs = container.preferencesStore.securityPreferences.first()
-            if (prefs.lockOnBackground &&
+            if ((prefs.lockOnBackground || prefs.autoLockTimeout == com.example.data.models.AutoLockTimeout.IMMEDIATE) &&
                 container.sessionManager.isUnlocked() &&
                 !container.sessionManager.isExternalSystemFlowActive()
             ) {

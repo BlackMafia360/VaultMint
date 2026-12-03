@@ -84,6 +84,7 @@ import com.example.data.models.ClipboardTimeout
 import com.example.data.models.ThemeMode
 import com.example.data.models.VaultBackupStatus
 import com.example.ui.components.CsvImportConfirmationDialog
+import com.example.ui.components.CsvImportErrorDialog
 import com.example.ui.components.MasterPasswordPromptDialog
 import com.example.ui.components.RestoreConfirmationDialog
 import com.example.ui.components.VaultCard
@@ -236,12 +237,35 @@ fun SettingsScreen(
     }
 
     pendingCsvImport?.let { csvState ->
-        CsvImportConfirmationDialog(
-            sourceLabel = csvState.sourceLabel,
-            preview = csvState.preview,
-            onDismiss = onCancelPendingCsvImport,
-            onConfirmImport = onConfirmPendingCsvImport
-        )
+        val preview = csvState.preview
+        val error = csvState.error
+        if (preview != null) {
+            CsvImportConfirmationDialog(
+                sourceLabel = csvState.sourceLabel,
+                preview = preview,
+                onDismiss = onCancelPendingCsvImport,
+                onConfirmImport = onConfirmPendingCsvImport
+            )
+        } else if (error != null) {
+            CsvImportErrorDialog(
+                sourceLabel = csvState.sourceLabel,
+                errorMessage = error,
+                onDismiss = onCancelPendingCsvImport,
+                onTryAgain = {
+                    onCancelPendingCsvImport()
+                    onBeginExternalFlow()
+                    openCsvLauncher.launch(
+                        arrayOf(
+                            "text/csv",
+                            "text/comma-separated-values",
+                            "application/csv",
+                            "text/plain",
+                            "*/*"
+                        )
+                    )
+                }
+            )
+        }
     }
 
     if (showBackupVersionsDialog) {
@@ -665,10 +689,10 @@ fun SettingsScreen(
                         BackupSyncState.SYNCING -> "Backing up encrypted vault..."
                         BackupSyncState.QUEUED_OFFLINE -> "Backup queued • Waiting for internet"
                         BackupSyncState.FAILED -> "Backup failed"
-                        else -> if (formattedBackupTime != null) {
-                            "Backup complete • $formattedBackupTime"
-                        } else {
-                            "Connected • Ready to back up"
+                        else -> when {
+                            formattedBackupTime != null -> "Backup complete • $formattedBackupTime"
+                            driveHistory.isNotEmpty() -> "${driveHistory.size} cloud backup(s) available • Tap Restore"
+                            else -> "Connected • No cloud snapshots found yet"
                         }
                     }
 

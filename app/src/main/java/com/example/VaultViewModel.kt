@@ -113,7 +113,8 @@ data class PendingRestoreState(
 
 data class PendingCsvImportState(
     val sourceLabel: String,
-    val preview: CsvImportPreview
+    val preview: CsvImportPreview? = null,
+    val error: String? = null
 )
 
 class VaultViewModel(
@@ -908,28 +909,52 @@ class VaultViewModel(
     fun prepareCsvImportFromUri(uri: Uri) {
         _isBusy.value = true
         viewModelScope.launch {
+            var resolvedName = "Selected file"
             try {
                 val (fileName, rawCsv) = withContext(Dispatchers.IO) {
-                    val resolvedName = resolveDisplayName(uri) ?: "Selected CSV file"
+                    val name = resolveDisplayName(uri) ?: "Selected file"
+                    resolvedName = name
+                    val maxBytes = 10 * 1024 * 1024
                     val bytes = appContext.contentResolver.openInputStream(uri)?.use { stream ->
-                        val maxBytes = 10 * 1024 * 1024
-                        val content = stream.readBytes()
-                        if (content.size > maxBytes) {
-                            throw IllegalArgumentException("CSV file exceeds 10 MB limit.")
+                        val out = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(16 * 1024)
+                        var total = 0
+                        while (true) {
+                            val read = stream.read(buffer)
+                            if (read <= 0) break
+                            total += read
+                            if (total > maxBytes) {
+                                throw IllegalArgumentException("Selected file exceeds the 10 MB CSV import limit.")
+                            }
+                            out.write(buffer, 0, read)
                         }
-                        content
-                    } ?: throw IllegalStateException("Unable to read selected CSV file")
-                    resolvedName to String(bytes, Charsets.UTF_8)
+                        out.toByteArray()
+                    } ?: throw IllegalStateException("Unable to read selected file.")
+
+                    val hasNullByte = bytes.take(4096).any { it == 0.toByte() }
+                    require(!hasNullByte) {
+                        "This file appears to be binary, not a text .csv file. Export passwords as CSV from Google Chrome or Bitwarden."
+                    }
+                    name to String(bytes, Charsets.UTF_8)
                 }
                 val preview = withContext(Dispatchers.Default) {
                     CsvVaultImporter.parseCsv(rawCsv)
                 }
                 _pendingCsvImport.value = PendingCsvImportState(
                     sourceLabel = fileName,
-                    preview = preview
+                    preview = preview,
+                    error = null
                 )
-            } catch (e: Exception) {
-                _statusMessage.value = e.localizedMessage ?: "Could not read CSV file."
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                val message = t.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "Could not read this CSV file. Please choose a valid Google Chrome or Bitwarden .csv export."
+                _pendingCsvImport.value = PendingCsvImportState(
+                    sourceLabel = resolvedName,
+                    preview = null,
+                    error = message
+                )
+                _statusMessage.value = message
             } finally {
                 _isBusy.value = false
             }
@@ -938,22 +963,26 @@ class VaultViewModel(
 
     fun confirmPendingCsvImport() {
         val pending = _pendingCsvImport.value ?: return
+        val preview = pending.preview ?: return
         _isBusy.value = true
         viewModelScope.launch {
             try {
                 val result = container.vaultRepository.mergeItems(
-                    items = pending.preview.items,
+                    items = preview.items,
                     updateIfNewerById = false
                 )
-                registerImportedAuthFolders(pending.preview.items)
+                registerImportedAuthFolders(preview.items)
                 _pendingCsvImport.value = null
                 _statusMessage.value = buildString {
                     append("CSV import complete • Added ${result.addedCount} item(s)")
                     if (result.skippedCount > 0) append(", skipped ${result.skippedCount} duplicate(s)")
                     append(".")
                 }
-            } catch (e: Exception) {
-                _statusMessage.value = e.localizedMessage ?: "CSV import failed."
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                val message = t.localizedMessage?.takeIf { it.isNotBlank() } ?: "CSV import failed."
+                _pendingCsvImport.value = pending.copy(error = message, preview = null)
+                _statusMessage.value = message
             } finally {
                 _isBusy.value = false
             }
@@ -1010,11 +1039,7 @@ class VaultViewModel(
         viewModelScope.launch {
             when (outcome) {
                 is DriveAuthOutcome.Authorized -> {
-                    lastDriveAccessToken = outcome.accessToken
-                    val email = container.driveBackupClient.fetchUserEmail(outcome.accessToken)
-                    container.preferencesStore.setDriveConnection(true, email ?: "Google Account")
-                    _statusMessage.value = "Google Drive connected (${email ?: "Google Account"})."
-                    refreshDriveBackupHistory(outcome.accessToken, quiet = true)
+                    finishDriveConnection(outcome.accessToken)
                 }
                 is DriveAuthOutcome.Failed -> {
                     container.preferencesStore.updateBackupSyncStatus(
@@ -1030,12 +1055,27 @@ class VaultViewModel(
 
     fun completeDriveConnection(accessToken: String) {
         viewModelScope.launch {
-            lastDriveAccessToken = accessToken
-            val email = container.driveBackupClient.fetchUserEmail(accessToken)
-            container.preferencesStore.setDriveConnection(true, email ?: "Google Account")
-            _statusMessage.value = "Google Drive connected (${email ?: "Google Account"})."
-            refreshDriveBackupHistory(accessToken, quiet = true)
+            finishDriveConnection(accessToken)
         }
+    }
+
+    private suspend fun finishDriveConnection(accessToken: String) {
+        lastDriveAccessToken = accessToken
+        val email = container.driveBackupClient.fetchUserEmail(accessToken) ?: "Google Account"
+        container.preferencesStore.setDriveConnection(true, email)
+        container.driveBackupClient.listBackups(accessToken)
+            .onSuccess { list ->
+                _driveHistory.value = list
+                _statusMessage.value = if (list.isNotEmpty()) {
+                    "Google Drive connected ($email) • ${list.size} cloud backup(s) found. Tap Restore to recover items."
+                } else {
+                    "Google Drive connected ($email) • No cloud backups found yet."
+                }
+            }
+            .onFailure { err ->
+                _driveHistory.value = emptyList()
+                _statusMessage.value = "Google Drive connected ($email), but could not check backups: ${err.localizedMessage ?: "Check internet connection"}."
+            }
     }
 
     fun disconnectDrive() {
