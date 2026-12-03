@@ -130,6 +130,72 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `repository batch getDecryptedItemsByCategory handles 50+ items and safe lock`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.deleteDatabase(VaultRoomDatabase.DATABASE_NAME)
+        val prefs = com.example.data.local.VaultPreferencesStore(context)
+        val session = com.example.core.security.VaultSessionManager()
+        val bio = com.example.core.biometric.KeystoreBiometricManager(context)
+        val repo = com.example.data.repository.VaultRepositoryImpl(
+            context = context,
+            preferencesStore = prefs,
+            sessionManager = session,
+            biometricManager = bio,
+            customOpenHelperFactoryProvider = { FrameworkSQLiteOpenHelperFactory() }
+        )
+
+        try {
+            repo.initializeVault("StrongMaster!123".toCharArray())
+            repeat(50) { idx ->
+                repo.saveItem(
+                    id = null,
+                    payload = com.example.data.models.VaultSecretPayload.PasswordAccount(
+                        serviceName = "Service $idx",
+                        username = "user$idx@example.test",
+                        password = "StrongPass!#$idx"
+                    ),
+                    isFavorite = idx % 2 == 0
+                )
+            }
+            repeat(15) { idx ->
+                repo.saveItem(
+                    id = null,
+                    payload = com.example.data.models.VaultSecretPayload.AuthenticatorAccount(
+                        accountName = "auth$idx@example.test",
+                        issuer = "Service $idx",
+                        secretBase32 = "JBSWY3DPEHPK3PXP"
+                    ),
+                    isFavorite = false
+                )
+            }
+
+            val passwords = repo.getDecryptedItemsByCategory(com.example.data.models.VaultCategory.PASSWORD)
+            val authenticators = repo.getDecryptedItemsByCategory(com.example.data.models.VaultCategory.AUTHENTICATOR)
+            assertEquals(50, passwords.size)
+            assertEquals(15, authenticators.size)
+
+            repo.lockVault()
+            assertEquals(0, repo.getDecryptedItemsByCategory(com.example.data.models.VaultCategory.PASSWORD).size)
+        } finally {
+            repo.lockVault()
+            context.deleteDatabase(VaultRoomDatabase.DATABASE_NAME)
+        }
+    }
+
+    @Test
+    fun `screenshot protection defaults to true and toggles cleanly`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = com.example.data.local.VaultPreferencesStore(context)
+        assertTrue(prefs.securityPreferences.first().screenshotProtectionEnabled)
+
+        prefs.setScreenshotProtectionEnabled(false)
+        assertFalse(prefs.securityPreferences.first().screenshotProtectionEnabled)
+
+        prefs.setScreenshotProtectionEnabled(true)
+        assertTrue(prefs.securityPreferences.first().screenshotProtectionEnabled)
+    }
+
+    @Test
     fun `app name and allowBackup security flag are configured`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appName = context.getString(R.string.app_name)

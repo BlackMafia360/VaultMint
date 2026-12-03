@@ -66,6 +66,13 @@ class AutofillAuthActivity : FragmentActivity() {
         setContent {
             val prefs by app.container.preferencesStore.securityPreferences
                 .collectAsStateWithLifecycle(initialValue = com.example.data.local.AppSecurityPreferences())
+            LaunchedEffect(prefs.screenshotProtectionEnabled) {
+                if (prefs.screenshotProtectionEnabled) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
             VaultMintTheme(themeMode = prefs.themeMode) {
                 AutofillAuthScreen(
                     app = app,

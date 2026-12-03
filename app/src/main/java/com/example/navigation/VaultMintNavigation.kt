@@ -123,6 +123,7 @@ fun VaultMintAppRoot(
             OnboardingSetupScreen(
                 isBusy = isBusy,
                 errorMessage = authError,
+                screenshotProtectionEnabled = securityPrefs.screenshotProtectionEnabled,
                 onCreateVault = viewModel::createVault
             )
         }
@@ -135,6 +136,7 @@ fun VaultMintAppRoot(
                 requiresPostRebootMasterPassword = requiresPostReboot,
                 isBusy = isBusy,
                 errorMessage = authError,
+                screenshotProtectionEnabled = securityPrefs.screenshotProtectionEnabled,
                 onUnlockMasterPassword = viewModel::unlockWithMasterPassword,
                 onLoadBiometricCryptoObject = viewModel::getBiometricUnlockCryptoObject,
                 onBiometricAuthenticated = viewModel::unlockWithBiometricCipher
@@ -152,7 +154,8 @@ private fun UnlockedVaultShell(
     container: VaultMintContainer,
     viewModel: VaultViewModel
 ) {
-    FlagSecureEffect(true)
+    val shellSecurityPrefs by viewModel.securityPrefs.collectAsStateWithLifecycle()
+    FlagSecureEffect(shellSecurityPrefs.screenshotProtectionEnabled)
 
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -361,6 +364,7 @@ private fun UnlockedVaultShell(
                             onSetLockOnBackground = viewModel::setLockOnBackground,
                             onSetRequireReauth = viewModel::setRequireReauthOnReveal,
                             onSetClipboardTimeout = viewModel::setClipboardTimeout,
+                            onSetScreenshotProtection = viewModel::setScreenshotProtectionEnabled,
                             onEnableBiometricCipher = viewModel::enableBiometricWithCipher,
                             onDisableBiometric = viewModel::disableBiometric,
                             onChangeMasterPassword = viewModel::changeMasterPassword,

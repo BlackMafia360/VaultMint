@@ -17,6 +17,9 @@ interface VaultItemDao {
     @Query("SELECT * FROM vault_items WHERE deleted_at IS NULL ORDER BY is_favorite DESC, updated_at DESC")
     suspend fun getAllOnce(): List<VaultItemEntity>
 
+    @Query("SELECT * FROM vault_items WHERE deleted_at IS NULL AND category = :category ORDER BY is_favorite DESC, updated_at DESC")
+    suspend fun getByCategoryOnce(category: String): List<VaultItemEntity>
+
     @Query("SELECT * FROM vault_items WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): VaultItemEntity?
 

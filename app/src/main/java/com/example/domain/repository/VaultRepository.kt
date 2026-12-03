@@ -25,6 +25,7 @@ interface VaultRepository {
     fun observeSummaries(): Flow<List<VaultItemSummary>>
     fun observeTrashSummaries(): Flow<List<VaultItemSummary>>
     suspend fun getDecryptedItem(id: String): DecryptedVaultItem?
+    suspend fun getDecryptedItemsByCategory(category: VaultCategory): List<DecryptedVaultItem>
     suspend fun getAllDecryptedItems(): List<DecryptedVaultItem>
     suspend fun saveItem(
         id: String?,

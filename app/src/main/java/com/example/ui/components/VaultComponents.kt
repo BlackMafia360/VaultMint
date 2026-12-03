@@ -326,13 +326,13 @@ fun FlagSecureEffect(enabled: Boolean = true) {
     val context = LocalContext.current
     DisposableEffect(context, enabled) {
         val window = (context as? Activity)?.window
-        if (enabled && window != null) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
-        onDispose {
-            if (!enabled && window != null) {
+        if (window != null) {
+            if (enabled) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            } else {
                 window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             }
         }
+        onDispose { }
     }
 }

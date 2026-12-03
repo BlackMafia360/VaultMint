@@ -20,12 +20,19 @@ import com.example.data.models.VaultSecretPayload
 import com.example.domain.repository.VaultRepository
 import com.example.domain.repository.category
 import com.example.domain.repository.nonSecretDisplayMetadata
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -42,6 +49,8 @@ class VaultRepositoryImpl(
 ) : VaultRepository {
 
     private val json = Json { ignoreUnknownKeys = true }
+    private val dbMutex = Mutex()
+    private val closeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
     private var activeDatabase: VaultRoomDatabase? = null
@@ -108,7 +117,7 @@ class VaultRepositoryImpl(
                 sessionManager.openSession(dek, dbKey)
                 true
             } catch (_: Exception) {
-                closeDatabase()
+                withContext(Dispatchers.IO) { closeDatabaseLocked() }
                 false
             } finally {
                 VaultCryptoEngine.zeroize(dek, dbKey)
@@ -187,7 +196,7 @@ class VaultRepositoryImpl(
             sessionManager.openSession(dek, dbKey)
             true
         } catch (_: Exception) {
-            closeDatabase()
+            closeDatabaseLocked()
             false
         } finally {
             VaultCryptoEngine.zeroize(dek, dbKey)
@@ -201,7 +210,23 @@ class VaultRepositoryImpl(
 
     override fun lockVault() {
         sessionManager.lock()
-        closeDatabase()
+        if (dbMutex.tryLock()) {
+            try {
+                activeDatabase?.let { runCatching { it.close() } }
+                activeDatabase = null
+            } finally {
+                dbMutex.unlock()
+            }
+        } else {
+            closeScope.launch {
+                dbMutex.withLock {
+                    if (!sessionManager.isUnlocked()) {
+                        activeDatabase?.let { runCatching { it.close() } }
+                        activeDatabase = null
+                    }
+                }
+            }
+        }
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -211,19 +236,22 @@ class VaultRepositoryImpl(
             if (state != VaultLockState.UNLOCKED || db == null) {
                 flowOf(emptyList())
             } else {
-                db.vaultItemDao().observeAll().map { entities ->
-                    entities.map { entity ->
-                        VaultItemSummary(
-                            id = entity.id,
-                            category = VaultCategory.valueOf(entity.category),
-                            title = entity.title,
-                            subtitle = entity.subtitleIndex,
-                            isFavorite = entity.isFavorite,
-                            createdAt = entity.createdAt,
-                            updatedAt = entity.updatedAt
-                        )
+                db.vaultItemDao().observeAll()
+                    .map { entities ->
+                        entities.map { entity ->
+                            VaultItemSummary(
+                                id = entity.id,
+                                category = VaultCategory.valueOf(entity.category),
+                                title = entity.title,
+                                subtitle = entity.subtitleIndex,
+                                isFavorite = entity.isFavorite,
+                                createdAt = entity.createdAt,
+                                updatedAt = entity.updatedAt
+                            )
+                        }
                     }
-                }
+                    .catch { emit(emptyList()) }
+                    .flowOn(Dispatchers.Default)
             }
         }
     }
@@ -235,33 +263,55 @@ class VaultRepositoryImpl(
             if (state != VaultLockState.UNLOCKED || db == null) {
                 flowOf(emptyList())
             } else {
-                db.vaultItemDao().observeDeleted().map { entities ->
-                    entities.map { entity ->
-                        VaultItemSummary(
-                            id = entity.id,
-                            category = VaultCategory.valueOf(entity.category),
-                            title = entity.title,
-                            subtitle = entity.subtitleIndex,
-                            isFavorite = entity.isFavorite,
-                            createdAt = entity.createdAt,
-                            updatedAt = entity.updatedAt,
-                            deletedAt = entity.deletedAt
-                        )
+                db.vaultItemDao().observeDeleted()
+                    .map { entities ->
+                        entities.map { entity ->
+                            VaultItemSummary(
+                                id = entity.id,
+                                category = VaultCategory.valueOf(entity.category),
+                                title = entity.title,
+                                subtitle = entity.subtitleIndex,
+                                isFavorite = entity.isFavorite,
+                                createdAt = entity.createdAt,
+                                updatedAt = entity.updatedAt,
+                                deletedAt = entity.deletedAt
+                            )
+                        }
                     }
-                }
+                    .catch { emit(emptyList()) }
+                    .flowOn(Dispatchers.Default)
             }
         }
     }
 
     override suspend fun getDecryptedItem(id: String): DecryptedVaultItem? = withContext(Dispatchers.IO) {
-        val db = activeDatabase ?: return@withContext null
-        val entity = db.vaultItemDao().getById(id) ?: return@withContext null
-        decryptEntity(entity)
+        dbMutex.withLock {
+            if (!sessionManager.isUnlocked()) return@withLock null
+            val db = activeDatabase ?: return@withLock null
+            val entity = db.vaultItemDao().getById(id) ?: return@withLock null
+            runCatching { decryptEntity(entity) }.getOrNull()
+        }
     }
 
+    override suspend fun getDecryptedItemsByCategory(category: VaultCategory): List<DecryptedVaultItem> =
+        withContext(Dispatchers.IO) {
+            dbMutex.withLock {
+                if (!sessionManager.isUnlocked()) return@withLock emptyList()
+                val db = activeDatabase ?: return@withLock emptyList()
+                val entities = db.vaultItemDao().getByCategoryOnce(category.name)
+                entities.mapNotNull { entity ->
+                    if (!sessionManager.isUnlocked()) null
+                    else runCatching { decryptEntity(entity) }.getOrNull()
+                }
+            }
+        }
+
     override suspend fun getAllDecryptedItems(): List<DecryptedVaultItem> = withContext(Dispatchers.IO) {
-        val db = activeDatabase ?: return@withContext emptyList()
-        db.vaultItemDao().getAllOnce().map { decryptEntity(it) }
+        dbMutex.withLock {
+            if (!sessionManager.isUnlocked()) return@withLock emptyList()
+            val db = activeDatabase ?: return@withLock emptyList()
+            db.vaultItemDao().getAllOnce().map { decryptEntity(it) }
+        }
     }
 
     override suspend fun saveItem(
@@ -269,19 +319,21 @@ class VaultRepositoryImpl(
         payload: VaultSecretPayload,
         isFavorite: Boolean
     ): String = withContext(Dispatchers.IO) {
-        val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
-        val now = System.currentTimeMillis()
-        val itemId = id ?: UUID.randomUUID().toString()
-        val existingCreatedAt = if (id != null) db.vaultItemDao().getById(id)?.createdAt ?: now else now
-        val entity = encryptToEntity(
-            id = itemId,
-            payload = payload,
-            isFavorite = isFavorite,
-            createdAt = existingCreatedAt,
-            updatedAt = now
-        )
-        db.vaultItemDao().upsert(entity)
-        itemId
+        dbMutex.withLock {
+            val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
+            val now = System.currentTimeMillis()
+            val itemId = id ?: UUID.randomUUID().toString()
+            val existingCreatedAt = if (id != null) db.vaultItemDao().getById(id)?.createdAt ?: now else now
+            val entity = encryptToEntity(
+                id = itemId,
+                payload = payload,
+                isFavorite = isFavorite,
+                createdAt = existingCreatedAt,
+                updatedAt = now
+            )
+            db.vaultItemDao().upsert(entity)
+            itemId
+        }
     }
 
     override suspend fun moveAuthenticatorAccountsToFolder(
@@ -289,74 +341,88 @@ class VaultRepositoryImpl(
         folderName: String
     ): Int = withContext(Dispatchers.IO) {
         if (accountIds.isEmpty()) return@withContext 0
-        val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
-        val cleanFolder = folderName.trim()
-        val now = System.currentTimeMillis()
-        val dao = db.vaultItemDao()
-        val updatedEntities = ArrayList<VaultItemEntity>(accountIds.size)
+        dbMutex.withLock {
+            val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
+            val cleanFolder = folderName.trim()
+            val now = System.currentTimeMillis()
+            val dao = db.vaultItemDao()
+            val updatedEntities = ArrayList<VaultItemEntity>(accountIds.size)
 
-        for (id in accountIds) {
-            val existing = dao.getById(id) ?: continue
-            if (existing.deletedAt != null) continue
-            val decrypted = decryptEntity(existing)
-            val authPayload = decrypted.payload as? VaultSecretPayload.AuthenticatorAccount ?: continue
-            val updatedEntity = encryptToEntity(
-                id = existing.id,
-                payload = authPayload.copy(folderName = cleanFolder),
-                isFavorite = existing.isFavorite,
-                createdAt = existing.createdAt,
-                updatedAt = now
-            )
-            updatedEntities.add(updatedEntity)
-        }
-
-        if (updatedEntities.isNotEmpty()) {
-            db.withTransaction {
-                dao.upsertAll(updatedEntities)
+            for (id in accountIds) {
+                val existing = dao.getById(id) ?: continue
+                if (existing.deletedAt != null) continue
+                val decrypted = decryptEntity(existing)
+                val authPayload = decrypted.payload as? VaultSecretPayload.AuthenticatorAccount ?: continue
+                val updatedEntity = encryptToEntity(
+                    id = existing.id,
+                    payload = authPayload.copy(folderName = cleanFolder),
+                    isFavorite = existing.isFavorite,
+                    createdAt = existing.createdAt,
+                    updatedAt = now
+                )
+                updatedEntities.add(updatedEntity)
             }
+
+            if (updatedEntities.isNotEmpty()) {
+                db.withTransaction {
+                    dao.upsertAll(updatedEntities)
+                }
+            }
+            updatedEntities.size
         }
-        updatedEntities.size
     }
 
     override suspend fun toggleFavorite(id: String, isFavorite: Boolean) = withContext(Dispatchers.IO) {
-        val db = activeDatabase ?: return@withContext
-        db.vaultItemDao().updateFavorite(id, isFavorite, System.currentTimeMillis())
+        dbMutex.withLock {
+            val db = activeDatabase ?: return@withLock
+            db.vaultItemDao().updateFavorite(id, isFavorite, System.currentTimeMillis())
+        }
     }
 
     override suspend fun deleteItem(id: String) = withContext(Dispatchers.IO) {
-        val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
-        db.vaultItemDao().softDeleteById(id, System.currentTimeMillis())
+        dbMutex.withLock {
+            val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
+            db.vaultItemDao().softDeleteById(id, System.currentTimeMillis())
+        }
     }
 
     override suspend fun restoreItem(id: String) = withContext(Dispatchers.IO) {
-        val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
-        db.vaultItemDao().restoreById(id, System.currentTimeMillis())
+        dbMutex.withLock {
+            val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
+            db.vaultItemDao().restoreById(id, System.currentTimeMillis())
+        }
     }
 
     override suspend fun permanentlyDeleteItem(id: String) = withContext(Dispatchers.IO) {
-        val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
-        db.vaultItemDao().deleteById(id)
+        dbMutex.withLock {
+            val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
+            db.vaultItemDao().deleteById(id)
+        }
     }
 
     override suspend fun emptyTrash() = withContext(Dispatchers.IO) {
-        val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
-        db.vaultItemDao().emptyTrash()
+        dbMutex.withLock {
+            val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
+            db.vaultItemDao().emptyTrash()
+        }
     }
 
     override suspend fun replaceAllItems(items: List<DecryptedVaultItem>) = withContext(Dispatchers.IO) {
-        val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
-        val entities = items.map { item ->
-            encryptToEntity(
-                id = item.id,
-                payload = item.payload,
-                isFavorite = item.isFavorite,
-                createdAt = item.createdAt,
-                updatedAt = item.updatedAt
-            )
-        }
-        db.withTransaction {
-            db.vaultItemDao().deleteAll()
-            db.vaultItemDao().upsertAll(entities)
+        dbMutex.withLock {
+            val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
+            val entities = items.map { item ->
+                encryptToEntity(
+                    id = item.id,
+                    payload = item.payload,
+                    isFavorite = item.isFavorite,
+                    createdAt = item.createdAt,
+                    updatedAt = item.updatedAt
+                )
+            }
+            db.withTransaction {
+                db.vaultItemDao().deleteAll()
+                db.vaultItemDao().upsertAll(entities)
+            }
         }
     }
 
@@ -421,19 +487,24 @@ class VaultRepositoryImpl(
         }
     }
 
-    private fun openDatabase(dbKey: ByteArray) {
-        closeDatabase()
-        val factory = customOpenHelperFactoryProvider?.invoke(dbKey)
-        activeDatabase = VaultRoomDatabase.openEncrypted(
-            context = context,
-            passphraseBytes = dbKey,
-            customFactory = factory
-        )
+    private suspend fun openDatabase(dbKey: ByteArray) {
+        dbMutex.withLock {
+            activeDatabase?.let { runCatching { it.close() } }
+            activeDatabase = null
+            val factory = customOpenHelperFactoryProvider?.invoke(dbKey)
+            activeDatabase = VaultRoomDatabase.openEncrypted(
+                context = context,
+                passphraseBytes = dbKey,
+                customFactory = factory
+            )
+        }
     }
 
-    private fun closeDatabase() {
-        activeDatabase?.close()
-        activeDatabase = null
+    private suspend fun closeDatabaseLocked() {
+        dbMutex.withLock {
+            activeDatabase?.let { runCatching { it.close() } }
+            activeDatabase = null
+        }
     }
 
     companion object {

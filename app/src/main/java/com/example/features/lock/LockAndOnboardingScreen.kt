@@ -69,9 +69,10 @@ import kotlinx.coroutines.launch
 fun OnboardingSetupScreen(
     isBusy: Boolean,
     errorMessage: String?,
+    screenshotProtectionEnabled: Boolean = true,
     onCreateVault: (String, String) -> Unit
 ) {
-    FlagSecureEffect(true)
+    FlagSecureEffect(screenshotProtectionEnabled)
 
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
@@ -237,11 +238,12 @@ fun VaultLockScreen(
     requiresPostRebootMasterPassword: Boolean,
     isBusy: Boolean,
     errorMessage: String?,
+    screenshotProtectionEnabled: Boolean = true,
     onUnlockMasterPassword: (String) -> Unit,
     onLoadBiometricCryptoObject: suspend () -> BiometricCryptoResult,
     onBiometricAuthenticated: (javax.crypto.Cipher) -> Unit
 ) {
-    FlagSecureEffect(true)
+    FlagSecureEffect(screenshotProtectionEnabled)
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()

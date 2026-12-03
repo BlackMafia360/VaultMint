@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -118,11 +119,11 @@ class VaultViewModel(
 
     val securityPrefs: StateFlow<AppSecurityPreferences> =
         container.preferencesStore.securityPreferences
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSecurityPreferences())
+            .stateIn(viewModelScope, SharingStarted.Eagerly, AppSecurityPreferences())
 
     val backupStatus: StateFlow<VaultBackupStatus> =
         container.preferencesStore.backupStatus
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VaultBackupStatus())
+            .stateIn(viewModelScope, SharingStarted.Eagerly, VaultBackupStatus())
 
     private val _authError = MutableStateFlow<String?>(null)
     val authError: StateFlow<String?> = _authError.asStateFlow()
@@ -158,7 +159,7 @@ class VaultViewModel(
 
     private val allSummaries: StateFlow<List<VaultItemSummary>> =
         container.vaultRepository.observeSummaries()
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val filteredSummaries: StateFlow<List<VaultItemSummary>> = combine(
         allSummaries,
@@ -176,9 +177,11 @@ class VaultViewModel(
                 item.category.displayName.lowercase().contains(q)
             matchesCat && matchesFav && matchesQuery
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val dashboardMetrics: StateFlow<VaultDashboardMetrics> = allSummaries.combine(lockState) { items, _ ->
+    val dashboardMetrics: StateFlow<VaultDashboardMetrics> = allSummaries.combine(lockState) { items, state ->
+        if (state != VaultLockState.UNLOCKED) return@combine VaultDashboardMetrics()
         val counts = VaultCategory.entries.associateWith { cat -> items.count { it.category == cat } }
         VaultDashboardMetrics(
             totalItems = items.size,
@@ -186,21 +189,24 @@ class VaultViewModel(
             authenticatorCount = counts[VaultCategory.AUTHENTICATOR] ?: 0,
             categoryCounts = counts
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VaultDashboardMetrics())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, VaultDashboardMetrics())
 
-    val favoriteSummaries: StateFlow<List<VaultItemSummary>> = allSummaries.combine(lockState) { items, _ ->
-        items.filter { it.isFavorite }.take(8)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val favoriteSummaries: StateFlow<List<VaultItemSummary>> = allSummaries.combine(lockState) { items, state ->
+        if (state != VaultLockState.UNLOCKED) emptyList() else items.filter { it.isFavorite }.take(8)
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val recentSummaries: StateFlow<List<VaultItemSummary>> = allSummaries.combine(lockState) { items, _ ->
-        items.sortedByDescending { it.updatedAt }.take(3)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val recentSummaries: StateFlow<List<VaultItemSummary>> = allSummaries.combine(lockState) { items, state ->
+        if (state != VaultLockState.UNLOCKED) emptyList() else items.sortedByDescending { it.updatedAt }.take(3)
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val trashSummaries: StateFlow<List<VaultItemSummary>> =
         container.vaultRepository.observeTrashSummaries()
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    // Decrypt 2FA accounts ONLY when authenticator summaries or unlock state change, strictly on Dispatchers.IO.
+    // Single batch SQL query + decryption when authenticator summaries or unlock state change.
     private val authenticatorSummaries = allSummaries
         .map { summaries -> summaries.filter { it.category == VaultCategory.AUTHENTICATOR } }
         .distinctUntilChanged()
@@ -208,27 +214,27 @@ class VaultViewModel(
     val authenticatorAccounts: StateFlow<List<CachedAuthenticatorAccount>> = combine(
         authenticatorSummaries,
         lockState
-    ) { authSummaries, state ->
+    ) { _, state ->
         if (state != VaultLockState.UNLOCKED) return@combine emptyList()
-        withContext(Dispatchers.IO) {
-            authSummaries.mapNotNull { summary ->
-                val decrypted = runCatching { container.vaultRepository.getDecryptedItem(summary.id) }.getOrNull()
-                val payload = decrypted?.payload as? VaultSecretPayload.AuthenticatorAccount ?: return@mapNotNull null
-                CachedAuthenticatorAccount(
-                    id = summary.id,
-                    title = summary.title,
-                    accountName = payload.accountName,
-                    issuer = payload.issuer,
-                    isFavorite = summary.isFavorite,
-                    secretBase32 = payload.secretBase32,
-                    algorithm = payload.algorithm,
-                    digits = payload.digits,
-                    periodSeconds = payload.periodSeconds,
-                    folderName = payload.folderName.trim()
-                )
-            }
-        }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        runCatching {
+            container.vaultRepository.getDecryptedItemsByCategory(VaultCategory.AUTHENTICATOR)
+                .mapNotNull { decrypted ->
+                    val payload = decrypted.payload as? VaultSecretPayload.AuthenticatorAccount ?: return@mapNotNull null
+                    CachedAuthenticatorAccount(
+                        id = decrypted.id,
+                        title = decrypted.title,
+                        accountName = payload.accountName,
+                        issuer = payload.issuer,
+                        isFavorite = decrypted.isFavorite,
+                        secretBase32 = payload.secretBase32,
+                        algorithm = payload.algorithm,
+                        digits = payload.digits,
+                        periodSeconds = payload.periodSeconds,
+                        folderName = payload.folderName.trim()
+                    )
+                }
+        }.getOrDefault(emptyList())
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val authFolders: StateFlow<List<String>> = combine(
         container.preferencesStore.customAuthFolders,
@@ -239,7 +245,8 @@ class VaultViewModel(
             .filter { it.isNotEmpty() }
             .distinctBy { it.lowercase() }
             .sortedBy { it.lowercase() }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val passwordSummaries = allSummaries
         .map { summaries -> summaries.filter { it.category == VaultCategory.PASSWORD } }
@@ -248,21 +255,21 @@ class VaultViewModel(
     private val cachedPasswordSnapshots: StateFlow<List<CachedPasswordSnapshot>> = combine(
         passwordSummaries,
         lockState
-    ) { pwSummaries, state ->
+    ) { _, state ->
         if (state != VaultLockState.UNLOCKED) return@combine emptyList()
-        withContext(Dispatchers.IO) {
-            pwSummaries.mapNotNull { summary ->
-                val decrypted = runCatching { container.vaultRepository.getDecryptedItem(summary.id) }.getOrNull()
-                val payload = decrypted?.payload as? VaultSecretPayload.PasswordAccount ?: return@mapNotNull null
-                CachedPasswordSnapshot(
-                    id = summary.id,
-                    title = summary.title,
-                    subtitle = summary.subtitle,
-                    password = payload.password
-                )
-            }
-        }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        runCatching {
+            container.vaultRepository.getDecryptedItemsByCategory(VaultCategory.PASSWORD)
+                .mapNotNull { decrypted ->
+                    val payload = decrypted.payload as? VaultSecretPayload.PasswordAccount ?: return@mapNotNull null
+                    CachedPasswordSnapshot(
+                        id = decrypted.id,
+                        title = decrypted.title,
+                        subtitle = decrypted.subtitle,
+                        password = payload.password
+                    )
+                }
+        }.getOrDefault(emptyList())
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val passwordHealth: StateFlow<VaultPasswordHealth> = cachedPasswordSnapshots
         .map { snapshots ->
@@ -299,7 +306,8 @@ class VaultViewModel(
                 weakItems = weak
             )
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VaultPasswordHealth())
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, VaultPasswordHealth())
 
     val securityScore: StateFlow<VaultSecurityScore> = combine(
         securityPrefs,
@@ -358,7 +366,8 @@ class VaultViewModel(
             statusLabel = label,
             recommendations = recommendations
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VaultSecurityScore())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, VaultSecurityScore())
 
     init {
         refreshBiometricState()
@@ -719,6 +728,10 @@ class VaultViewModel(
 
     fun setClipboardTimeout(timeout: ClipboardTimeout) {
         viewModelScope.launch { container.preferencesStore.setClipboardTimeout(timeout) }
+    }
+
+    fun setScreenshotProtectionEnabled(enabled: Boolean) {
+        viewModelScope.launch { container.preferencesStore.setScreenshotProtectionEnabled(enabled) }
     }
 
     // --- Local SAF Encrypted Export / Import ---

@@ -41,7 +41,8 @@ data class AppSecurityPreferences(
     val lockOnBackground: Boolean = true,
     val requireReauthOnReveal: Boolean = true,
     val clipboardTimeout: ClipboardTimeout = ClipboardTimeout.THIRTY_SECONDS,
-    val biometricEnabled: Boolean = false
+    val biometricEnabled: Boolean = false,
+    val screenshotProtectionEnabled: Boolean = true
 )
 
 class VaultPreferencesStore(private val context: Context) {
@@ -63,6 +64,7 @@ class VaultPreferencesStore(private val context: Context) {
         val LOCK_ON_BACKGROUND = booleanPreferencesKey("lock_on_background")
         val REQUIRE_REAUTH_ON_REVEAL = booleanPreferencesKey("require_reauth_on_reveal")
         val CLIPBOARD_CLEAR_SECONDS = intPreferencesKey("clipboard_clear_seconds")
+        val SCREENSHOT_PROTECTION_ENABLED = booleanPreferencesKey("screenshot_protection_enabled")
 
         val DRIVE_CONNECTED = booleanPreferencesKey("drive_connected")
         val DRIVE_ACCOUNT_EMAIL = stringPreferencesKey("drive_account_email")
@@ -91,7 +93,8 @@ class VaultPreferencesStore(private val context: Context) {
             lockOnBackground = prefs[Keys.LOCK_ON_BACKGROUND] ?: true,
             requireReauthOnReveal = prefs[Keys.REQUIRE_REAUTH_ON_REVEAL] ?: true,
             clipboardTimeout = clipboardTimeout,
-            biometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: false
+            biometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: false,
+            screenshotProtectionEnabled = prefs[Keys.SCREENSHOT_PROTECTION_ENABLED] ?: true
         )
     }
 
@@ -202,6 +205,10 @@ class VaultPreferencesStore(private val context: Context) {
 
     suspend fun setClipboardTimeout(timeout: ClipboardTimeout) {
         context.vaultDataStore.edit { it[Keys.CLIPBOARD_CLEAR_SECONDS] = timeout.seconds }
+    }
+
+    suspend fun setScreenshotProtectionEnabled(enabled: Boolean) {
+        context.vaultDataStore.edit { it[Keys.SCREENSHOT_PROTECTION_ENABLED] = enabled }
     }
 
     suspend fun setDriveConnection(connected: Boolean, email: String?) {

@@ -97,6 +97,7 @@ fun SettingsScreen(
     onSetLockOnBackground: (Boolean) -> Unit,
     onSetRequireReauth: (Boolean) -> Unit,
     onSetClipboardTimeout: (ClipboardTimeout) -> Unit,
+    onSetScreenshotProtection: (Boolean) -> Unit = {},
     onEnableBiometricCipher: (javax.crypto.Cipher) -> Unit,
     onDisableBiometric: () -> Unit,
     onChangeMasterPassword: (String, String, String, (Boolean, String) -> Unit) -> Unit,
@@ -128,6 +129,7 @@ fun SettingsScreen(
     var showBackupVersionsDialog by remember { mutableStateOf(false) }
     var pendingExportUri by remember { mutableStateOf<Uri?>(null) }
     var showDriveBackupPasswordPrompt by remember { mutableStateOf(false) }
+    var showDisableScreenshotWarning by remember { mutableStateOf(false) }
 
     LaunchedEffect(backupStatus.driveConnected) {
         if (backupStatus.driveConnected) {
@@ -300,6 +302,37 @@ fun SettingsScreen(
         )
     }
 
+    if (showDisableScreenshotWarning) {
+        AlertDialog(
+            onDismissRequest = { showDisableScreenshotWarning = false },
+            title = { Text("Disable Screenshot Protection?") },
+            text = {
+                Text(
+                    "Turning off Screenshot & Recording Protection removes Android FLAG_SECURE. " +
+                        "Any app or OS preview may capture visible passwords or 2FA codes until you turn it back ON.\n\n" +
+                        "Only disable this temporarily (for example, to take documentation screenshots) and re-enable it immediately afterward."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDisableScreenshotWarning = false
+                        onSetScreenshotProtection(false)
+                        onShowMessage("Screenshot protection temporarily disabled.")
+                    },
+                    modifier = Modifier.testTag("confirm_disable_screenshot_protection")
+                ) {
+                    Text("Disable Temporarily")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDisableScreenshotWarning = false }) {
+                    Text("Keep Protected")
+                }
+            }
+        )
+    }
+
     if (showLicensesDialog) {
         AlertDialog(
             onDismissRequest = { showLicensesDialog = false },
@@ -441,6 +474,43 @@ fun SettingsScreen(
                     Switch(
                         checked = prefs.lockOnBackground,
                         onCheckedChange = onSetLockOnBackground
+                    )
+                }
+
+                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Screenshot & Recording Protection", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            if (prefs.screenshotProtectionEnabled) {
+                                "FLAG_SECURE active: blocks screenshots, recordings & task-switcher previews"
+                            } else {
+                                "Warning: Screenshots and screen recordings are currently allowed"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (prefs.screenshotProtectionEnabled) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            }
+                        )
+                    }
+                    Switch(
+                        checked = prefs.screenshotProtectionEnabled,
+                        onCheckedChange = { enable ->
+                            if (enable) {
+                                onSetScreenshotProtection(true)
+                                onShowMessage("Screenshot protection enabled.")
+                            } else {
+                                showDisableScreenshotWarning = true
+                            }
+                        },
+                        modifier = Modifier.testTag("settings_screenshot_protection_switch")
                     )
                 }
 
@@ -777,7 +847,7 @@ fun SettingsScreen(
                 SettingsActionRow(
                     icon = Icons.Outlined.PrivacyTip,
                     title = "Privacy & Security Guarantees",
-                    subtitle = "Offline-first design, zero tracking, FLAG_SECURE",
+                    subtitle = "Offline-first design, zero tracking, configurable FLAG_SECURE",
                     onClick = { showPrivacyDialog = true }
                 )
                 HorizontalDivider(Modifier.padding(vertical = 10.dp))

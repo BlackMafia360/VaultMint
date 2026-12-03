@@ -86,6 +86,12 @@ import kotlinx.coroutines.delay
 private const val FILTER_ALL = "__ALL__"
 private const val FILTER_UNFILED = "__UNFILED__"
 
+private data class CachedTotpStep(
+    val step: Long,
+    val code: String,
+    val nextFormatted: String?
+)
+
 data class AuthenticatorLiveItem(
     val id: String,
     val title: String,
@@ -163,30 +169,58 @@ fun AuthenticatorScreen(
         }
     }
 
-    val liveItems = remember(filteredAccounts, nowMillis) {
-        filteredAccounts.mapNotNull { account ->
-            val codeResult = runCatching {
-                TotpEngine.generateCode(
-                    secretBase32 = account.secretBase32,
-                    timeMillis = nowMillis,
-                    periodSeconds = account.periodSeconds,
-                    digits = account.digits,
-                    algorithm = account.algorithm
-                )
-            }.getOrNull() ?: return@mapNotNull null
+    val stepCache = remember(accounts) { HashMap<String, CachedTotpStep>(accounts.size) }
 
-            val nextCode = if (codeResult.remainingSeconds <= 5) {
-                runCatching {
+    val liveItems = remember(filteredAccounts, nowMillis) {
+        val epochSeconds = Math.floorDiv(nowMillis, 1000L)
+        filteredAccounts.mapNotNull { account ->
+            val period = account.periodSeconds.coerceIn(5, 300)
+            val counter = Math.floorDiv(epochSeconds, period.toLong())
+            val elapsedInStep = Math.floorMod(epochSeconds, period.toLong()).toInt()
+            val remainingSeconds = period - elapsedInStep
+            val progressFraction = remainingSeconds.toFloat() / period.toFloat()
+
+            var cached = stepCache[account.id]
+            if (cached == null || cached.step != counter) {
+                val code = runCatching {
                     TotpEngine.generateCode(
                         secretBase32 = account.secretBase32,
-                        timeMillis = nowMillis + account.periodSeconds * 1000L,
-                        periodSeconds = account.periodSeconds,
+                        timeMillis = nowMillis,
+                        periodSeconds = period,
+                        digits = account.digits,
+                        algorithm = account.algorithm
+                    ).code
+                }.getOrNull() ?: return@mapNotNull null
+
+                val nextFormatted = if (remainingSeconds <= 5) {
+                    runCatching {
+                        TotpEngine.generateCode(
+                            secretBase32 = account.secretBase32,
+                            timeMillis = nowMillis + period * 1000L,
+                            periodSeconds = period,
+                            digits = account.digits,
+                            algorithm = account.algorithm
+                        ).code
+                    }.getOrNull()?.let(::formatOtpCode)
+                } else {
+                    null
+                }
+                cached = CachedTotpStep(step = counter, code = code, nextFormatted = nextFormatted)
+                stepCache[account.id] = cached
+            } else if (remainingSeconds <= 5 && cached.nextFormatted == null) {
+                val nextFormatted = runCatching {
+                    TotpEngine.generateCode(
+                        secretBase32 = account.secretBase32,
+                        timeMillis = nowMillis + period * 1000L,
+                        periodSeconds = period,
                         digits = account.digits,
                         algorithm = account.algorithm
                     ).code
                 }.getOrNull()?.let(::formatOtpCode)
-            } else {
-                null
+                if (nextFormatted != null) {
+                    cached = cached.copy(nextFormatted = nextFormatted)
+                    stepCache[account.id] = cached
+                }
             }
 
             AuthenticatorLiveItem(
@@ -196,8 +230,13 @@ fun AuthenticatorScreen(
                 issuer = account.issuer,
                 folderName = account.folderName,
                 isFavorite = account.isFavorite,
-                codeResult = codeResult,
-                nextCodeFormatted = nextCode
+                codeResult = TotpCodeResult(
+                    code = cached.code,
+                    remainingSeconds = remainingSeconds,
+                    progressFraction = progressFraction,
+                    periodSeconds = period
+                ),
+                nextCodeFormatted = if (remainingSeconds <= 5) cached.nextFormatted else null
             )
         }
     }

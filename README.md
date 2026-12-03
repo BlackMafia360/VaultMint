@@ -2,7 +2,7 @@
 
 **Your Secrets. One Secure Vault.**
 
-VaultMint is a lightweight, privacy-first native Android password manager and TOTP authenticator built with Kotlin, Jetpack Compose, and Material 3. It combines the clean simplicity of an offline authenticator with essential personal vault capabilities—without proprietary servers, ads, telemetry, or enterprise bloat.
+VaultMint is a lightweight, privacy-first native Android password manager and TOTP authenticator built with Kotlin, Jetpack Compose, and Material 3. It combines the clean simplicity of an offline authenticator with full local password management—without proprietary servers, ads, telemetry, or enterprise bloat.
 
 ---
 
@@ -11,7 +11,7 @@ VaultMint is a lightweight, privacy-first native Android password manager and TO
 - **Seven Encrypted Vault Categories**
   - Passwords & Accounts
   - 2FA Authenticator (RFC 6238 TOTP)
-  - Recovery Codes (with used/unused tracking)
+  - Recovery Codes (with interactive used/unused tracking)
   - API Keys & Tokens (never exposed in list views)
   - Secure Notes
   - Wi-Fi & Network Credentials
@@ -21,24 +21,31 @@ VaultMint is a lightweight, privacy-first native Android password manager and TO
   - **AES-256-GCM** authenticated encryption with unique 96-bit nonces and Associated Authenticated Data (AAD)
   - **SQLCipher** full-database encryption for Android Room
   - **Android Keystore** hardware-backed biometric unlock (`BiometricPrompt`, invalidated on biometric enrollment changes and gated by Master Password after reboot)
-- **Secret Visibility & Session Protection**
+- **Vault Security Score & Password Health Audit (100% Offline)**
+  - Live **Vault Security Score** (0–100) with actionable security recommendations on the Home Dashboard
+  - Automatic detection of **reused** or **weak/short** passwords across your saved accounts
+  - Real-time password reuse warning directly inside the item editor
+- **Secret Visibility, Session & Screen Protection**
   - All secrets hidden by default behind an eye-icon reveal toggle with optional re-authentication
   - Auto-hiding revealed secrets when navigating away
   - Timed clipboard auto-clearing with `EXTRA_IS_SENSITIVE` flagging
-  - `FLAG_SECURE` screen capture protection on sensitive screens
+  - Configurable `FLAG_SECURE` **Screenshot & Screen Recording Protection** (ON by default, toggleable in Settings with security confirmation)
   - Configurable inactivity auto-lock and lock-on-background
-- **Integrated TOTP Authenticator & Local QR Scanner**
+  - Safe **Trash / Recycle Bin** with restore and permanent delete controls
+- **Integrated TOTP Authenticator, Folders & Local QR Scanner**
   - RFC 6238 compliant (`SHA1`, `SHA256`, `SHA512`, custom digits/period)
-  - `otpauth://` URI parsing and local CameraX + ML Kit QR scanning
-  - 100% offline OTP generation
-- **Cryptographic Password Generator**
+  - Instant search bar, custom folders, and long-press multi-select batch **Move to Folder**
+  - Tap-to-copy 2FA code with haptic feedback and automatic **Next Code** preview in the final 5 seconds
+  - `otpauth://` URI parsing and local CameraX + ML Kit QR scanning (100% offline)
+- **Cryptographic Password & Passphrase Generator**
   - Powered by `java.security.SecureRandom` with Fisher-Yates shuffling
+  - Dual modes: **Random Password** (8–64 characters) and memorable **Diceware Passphrase** (3–10 words, customizable separator, capitalization, and random digit)
 - **Portable Encrypted Backups & Google Drive Integration**
   - Self-contained `.vmvault` encrypted format (Argon2id + AES-256-GCM), recoverable on any new device using only your Master Password
   - Local Storage Access Framework (SAF) export and user-confirmed restore preview
   - Google Drive `appDataFolder` backup integration via `AuthorizationClient` and `WorkManager`
 - **Optional Android Autofill Service**
-  - Matches saved accounts by web domain or app package after authentication
+  - Matches saved logins and 2FA codes by web domain or app package after authentication
 - **Themes**
   - Dark Mode, Light Mode, and Follow System
 
@@ -48,8 +55,9 @@ VaultMint is a lightweight, privacy-first native Android password manager and TO
 
 - *Placeholder: Onboarding & Master Password Setup*
 - *Placeholder: Home Security Overview Dashboard*
-- *Placeholder: 7-Category Encrypted Vault & Search*
-- *Placeholder: Live TOTP Authenticator & QR Scanner*
+- *Placeholder: 7-Category Encrypted Vault & Password Health*
+- *Placeholder: Live TOTP Authenticator, Folders & QR Scanner*
+- *Placeholder: Secret Generator (Password & Passphrase)*
 - *Placeholder: Settings, Encrypted Backup & Autofill*
 
 ---
@@ -58,7 +66,7 @@ VaultMint is a lightweight, privacy-first native Android password manager and TO
 
 VaultMint follows **MVVM** and clean separation of concerns:
 
-- **UI Layer (`features/*`, `ui/*`, `navigation/*`)**: Jetpack Compose + Material 3 screens, adaptive `NavigationBar`/`NavigationRail`, `FLAG_SECURE` enforcement.
+- **UI Layer (`features/*`, `ui/*`, `navigation/*`)**: Jetpack Compose + Material 3 screens, adaptive `NavigationBar`/`NavigationRail`, configurable `FLAG_SECURE` protection.
 - **Domain & Security Layer (`core/crypto`, `core/biometric`, `core/security`, `domain/repository`)**: Argon2id KDF, AES-256-GCM AEAD, Keystore biometric DEK wrapping, session key zeroization, clipboard protection.
 - **Data & Integration Layer (`core/database`, `core/backup`, `data/*`, `features/autofill`)**: SQLCipher Room database, DataStore non-secret metadata, `.vmvault` portable backup engine, Google Drive REST v3 + WorkManager worker, and `AutofillService`.
 
@@ -81,7 +89,7 @@ VaultMint follows **MVVM** and clean separation of concerns:
 - **Local Encrypted Backup**: Works out-of-the-box offline via **Settings → Backup & Portability → Export / Restore**.
 - **Google Drive Encrypted Backup**: Uses the least-privilege `https://www.googleapis.com/auth/drive.appdata` OAuth scope. To enable Drive OAuth in your own build:
   1. Create a Google Cloud project and enable the **Google Drive API**.
-  2. Configure an **Android OAuth 2.0 Client ID** matching `applicationId` (`com.aistudio.vaultmint.qxmvkp`) and your signing certificate's SHA-1 fingerprint.
+  2. Configure an **Android OAuth 2.0 Client ID** matching the `applicationId` configured in `app/build.gradle.kts` and your signing certificate's SHA-1 fingerprint.
   3. Never commit private OAuth client secrets or keystores to version control.
 
 ---
@@ -100,7 +108,7 @@ gradle :app:testDebugUnitTest
 
 ## Known Limitations
 
-- `FLAG_SECURE` prevents standard Android screenshots and screen recordings, but cannot block external physical cameras or privileged hardware capture.
+- `FLAG_SECURE` (when enabled) prevents standard Android screenshots and screen recordings, but cannot block external physical cameras or privileged hardware capture.
 - Android Autofill requires manual activation in **Android Settings → Passwords & autofill**.
 - Google Drive backup requires configuring an Android OAuth 2.0 client ID for your signing key in Google Cloud Console.
 - VaultMint has not yet undergone an independent third-party security audit; treat pre-audit builds accordingly.
