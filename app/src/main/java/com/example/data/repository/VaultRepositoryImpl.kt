@@ -387,6 +387,21 @@ class VaultRepositoryImpl(
         }
     }
 
+    override suspend fun deleteItems(ids: Set<String>): Int = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext 0
+        dbMutex.withLock {
+            val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
+            val now = System.currentTimeMillis()
+            val cleanIds = ids.toList()
+            db.withTransaction {
+                cleanIds.chunked(500).forEach { batch ->
+                    db.vaultItemDao().softDeleteByIds(batch, now)
+                }
+            }
+            cleanIds.size
+        }
+    }
+
     override suspend fun restoreItem(id: String) = withContext(Dispatchers.IO) {
         dbMutex.withLock {
             val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
@@ -394,10 +409,39 @@ class VaultRepositoryImpl(
         }
     }
 
+    override suspend fun restoreItems(ids: Set<String>): Int = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext 0
+        dbMutex.withLock {
+            val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
+            val now = System.currentTimeMillis()
+            val cleanIds = ids.toList()
+            db.withTransaction {
+                cleanIds.chunked(500).forEach { batch ->
+                    db.vaultItemDao().restoreByIds(batch, now)
+                }
+            }
+            cleanIds.size
+        }
+    }
+
     override suspend fun permanentlyDeleteItem(id: String) = withContext(Dispatchers.IO) {
         dbMutex.withLock {
             val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
             db.vaultItemDao().deleteById(id)
+        }
+    }
+
+    override suspend fun permanentlyDeleteItems(ids: Set<String>): Int = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext 0
+        dbMutex.withLock {
+            val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
+            val cleanIds = ids.toList()
+            db.withTransaction {
+                cleanIds.chunked(500).forEach { batch ->
+                    db.vaultItemDao().deleteByIds(batch)
+                }
+            }
+            cleanIds.size
         }
     }
 

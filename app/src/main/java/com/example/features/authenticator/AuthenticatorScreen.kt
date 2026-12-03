@@ -31,10 +31,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -45,7 +48,10 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -108,11 +114,15 @@ data class AuthenticatorLiveItem(
 fun AuthenticatorScreen(
     accounts: List<CachedAuthenticatorAccount>,
     folders: List<String> = emptyList(),
+    trashCount: Int = 0,
     onScanQr: () -> Unit,
     onAddManualAccount: (VaultSecretPayload.AuthenticatorAccount) -> Unit,
     onAddFromUri: (String, (Boolean, String) -> Unit) -> Unit,
     onCreateFolder: (String) -> Unit = {},
     onMoveAccountsToFolder: (Set<String>, String) -> Unit = { _, _ -> },
+    onDeleteAccounts: (Set<String>) -> Unit = {},
+    onDeleteEmptyFolder: (String) -> Unit = {},
+    onOpenTrash: () -> Unit = {},
     onCopyCode: (String, String) -> Unit,
     onOpenAccount: (String) -> Unit
 ) {
@@ -120,8 +130,10 @@ fun AuthenticatorScreen(
     var showManualDialog by remember { mutableStateOf(false) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showMoveToFolderDialog by remember { mutableStateOf(false) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var selectedFolderFilter by remember { mutableStateOf(FILTER_ALL) }
     var searchQuery by remember { mutableStateOf("") }
+    var selectionModeActive by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var copiedAccountId by remember { mutableStateOf<String?>(null) }
 
@@ -132,13 +144,15 @@ fun AuthenticatorScreen(
         }
     }
 
-    BackHandler(enabled = selectedIds.isNotEmpty()) {
-        selectedIds = emptySet()
-    }
-
     // Prune stale selections if accounts list changes
     val validAccountIds = remember(accounts) { accounts.map { it.id }.toSet() }
     val activeSelection = remember(selectedIds, validAccountIds) { selectedIds.intersect(validAccountIds) }
+    val inSelectionMode = selectionModeActive || activeSelection.isNotEmpty()
+
+    BackHandler(enabled = inSelectionMode) {
+        selectionModeActive = false
+        selectedIds = emptySet()
+    }
 
     val filteredAccounts = remember(accounts, selectedFolderFilter, searchQuery) {
         val folderFiltered = when (selectedFolderFilter) {
@@ -281,6 +295,7 @@ fun AuthenticatorScreen(
             onDismiss = { showMoveToFolderDialog = false },
             onSelectFolder = { target ->
                 val idsSnapshot = activeSelection.toSet()
+                selectionModeActive = false
                 selectedIds = emptySet()
                 showMoveToFolderDialog = false
                 onMoveAccountsToFolder(idsSnapshot, target)
@@ -288,8 +303,35 @@ fun AuthenticatorScreen(
         )
     }
 
+    if (showBatchDeleteConfirm && activeSelection.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteConfirm = false },
+            title = { Text("Move ${activeSelection.size} 2FA ${if (activeSelection.size == 1) "Key" else "Keys"} to Trash?") },
+            text = {
+                Text("Selected 2FA keys will be moved to Trash. You can restore or permanently erase them anytime from Trash.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val idsSnapshot = activeSelection.toSet()
+                        showBatchDeleteConfirm = false
+                        selectionModeActive = false
+                        selectedIds = emptySet()
+                        onDeleteAccounts(idsSnapshot)
+                    },
+                    modifier = Modifier.testTag("confirm_auth_batch_delete")
+                ) {
+                    Text("Move to Trash", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchDeleteConfirm = false }) { Text("Cancel") }
+            }
+        )
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
-        if (activeSelection.isNotEmpty()) {
+        if (inSelectionMode) {
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier
@@ -305,7 +347,12 @@ fun AuthenticatorScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { selectedIds = emptySet() }) {
+                        IconButton(
+                            onClick = {
+                                selectionModeActive = false
+                                selectedIds = emptySet()
+                            }
+                        ) {
                             Icon(Icons.Outlined.Close, contentDescription = "Cancel selection")
                         }
                         Text(
@@ -314,26 +361,41 @@ fun AuthenticatorScreen(
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                         TextButton(
                             onClick = {
                                 val visibleIds = liveItems.map { it.id }.toSet()
-                                selectedIds = if (activeSelection.containsAll(visibleIds)) {
+                                selectedIds = if (visibleIds.isNotEmpty() && activeSelection.containsAll(visibleIds)) {
                                     emptySet()
                                 } else {
-                                    activeSelection + visibleIds
+                                    visibleIds
                                 }
                             }
                         ) {
-                            Text("All")
+                            val allSelected = liveItems.isNotEmpty() && activeSelection.containsAll(liveItems.map { it.id })
+                            Text(if (allSelected) "None" else "All")
                         }
-                        Button(
+                        FilledTonalButton(
                             onClick = { showMoveToFolderDialog = true },
+                            enabled = activeSelection.isNotEmpty(),
                             modifier = Modifier.testTag("auth_move_to_folder_button")
                         ) {
                             Icon(Icons.Outlined.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text("Move")
+                        }
+                        IconButton(
+                            onClick = { showBatchDeleteConfirm = true },
+                            enabled = activeSelection.isNotEmpty(),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("auth_delete_selected_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Delete,
+                                contentDescription = "Move selected 2FA keys to Trash",
+                                tint = if (activeSelection.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -371,26 +433,84 @@ fun AuthenticatorScreen(
         }
 
         if (accounts.isNotEmpty()) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("Search 2FA keys or folders") },
-                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = "Search 2FA") },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Outlined.Clear, contentDescription = "Clear search")
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = MaterialTheme.shapes.medium,
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
-                    .padding(bottom = 8.dp)
-                    .testTag("auth_search_input")
-            )
+                    .padding(bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search 2FA keys or folders") },
+                    leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = "Search 2FA") },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Outlined.Clear, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("auth_search_input")
+                )
+                if (!inSelectionMode) {
+                    IconButton(
+                        onClick = { selectionModeActive = true },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("auth_select_mode_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Checklist,
+                            contentDescription = "Select multiple 2FA keys",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = onOpenTrash,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("auth_open_trash_button")
+                    ) {
+                        BadgedBox(
+                            badge = {
+                                if (trashCount > 0) {
+                                    Badge { Text(if (trashCount > 99) "99+" else "$trashCount") }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = if (trashCount > 0) "Trash ($trashCount items)" else "Trash",
+                                tint = if (trashCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        } else if (trashCount > 0) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.End
+            ) {
+                OutlinedButton(
+                    onClick = onOpenTrash,
+                    modifier = Modifier.testTag("auth_empty_state_open_trash")
+                ) {
+                    Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Trash ($trashCount)")
+                }
+            }
         }
 
         // Folder Filter Strip
@@ -491,6 +611,22 @@ fun AuthenticatorScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (accounts.isNotEmpty() &&
+                    searchQuery.isBlank() &&
+                    selectedFolderFilter != FILTER_ALL &&
+                    selectedFolderFilter != FILTER_UNFILED
+                ) {
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedButton(
+                        onClick = {
+                            val folderToRemove = selectedFolderFilter
+                            selectedFolderFilter = FILTER_ALL
+                            onDeleteEmptyFolder(folderToRemove)
+                        }
+                    ) {
+                        Text("Delete Empty Folder")
+                    }
+                }
             }
         } else {
             LazyColumn(
@@ -507,7 +643,6 @@ fun AuthenticatorScreen(
                     val isExpiring = item.codeResult.remainingSeconds <= 5
                     val formattedCode = formatOtpCode(item.codeResult.code)
                     val isSelected = activeSelection.contains(item.id)
-                    val inSelectionMode = activeSelection.isNotEmpty()
                     val isRecentlyCopied = copiedAccountId == item.id
                     val displayName = item.issuer.ifBlank { item.title }
 
@@ -535,6 +670,7 @@ fun AuthenticatorScreen(
                                 },
                                 onLongClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    selectionModeActive = true
                                     selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
                                 }
                             )

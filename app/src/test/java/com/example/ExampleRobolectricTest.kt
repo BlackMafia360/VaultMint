@@ -26,7 +26,11 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import com.example.data.models.TotpAlgorithm
+import com.example.data.models.VaultCategory
+import com.example.data.models.VaultItemSummary
 import com.example.features.authenticator.AuthenticatorScreen
+import com.example.features.vault.TrashScreen
+import com.example.features.vault.VaultListScreen
 import com.example.ui.theme.VaultMintTheme
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -393,4 +397,188 @@ class ExampleRobolectricTest {
             context.deleteDatabase(VaultRoomDatabase.DATABASE_NAME)
         }
     }
+
+    @Test
+    fun `repository single and batch delete move items to trash and batch restore or purge works`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.deleteDatabase(VaultRoomDatabase.DATABASE_NAME)
+        val prefs = com.example.data.local.VaultPreferencesStore(context)
+        val session = com.example.core.security.VaultSessionManager()
+        val bio = com.example.core.biometric.KeystoreBiometricManager(context)
+        val repo = com.example.data.repository.VaultRepositoryImpl(
+            context = context,
+            preferencesStore = prefs,
+            sessionManager = session,
+            biometricManager = bio,
+            customOpenHelperFactoryProvider = { FrameworkSQLiteOpenHelperFactory() }
+        )
+
+        try {
+            repo.initializeVault("StrongMaster!123".toCharArray())
+            val id1 = repo.saveItem(
+                null,
+                com.example.data.models.VaultSecretPayload.PasswordAccount("GitHub", "u1", password = "P1"),
+                isFavorite = false
+            )
+            val id2 = repo.saveItem(
+                null,
+                com.example.data.models.VaultSecretPayload.PasswordAccount("Gmail", "u2", password = "P2"),
+                isFavorite = false
+            )
+            val id3 = repo.saveItem(
+                null,
+                com.example.data.models.VaultSecretPayload.AuthenticatorAccount("u3", "OpenAI", "JBSWY3DPEHPK3PXP"),
+                isFavorite = false
+            )
+
+            assertEquals(3, repo.observeSummaries().first().size)
+            assertEquals(0, repo.observeTrashSummaries().first().size)
+
+            repo.deleteItem(id1)
+            assertEquals(setOf(id2, id3), repo.observeSummaries().first().map { it.id }.toSet())
+            assertEquals(setOf(id1), repo.observeTrashSummaries().first().map { it.id }.toSet())
+
+            val deletedBatchCount = repo.deleteItems(setOf(id2, id3))
+            assertEquals(2, deletedBatchCount)
+            assertEquals(0, repo.observeSummaries().first().size)
+            assertEquals(setOf(id1, id2, id3), repo.observeTrashSummaries().first().map { it.id }.toSet())
+
+            val restoredCount = repo.restoreItems(setOf(id1, id2))
+            assertEquals(2, restoredCount)
+            assertEquals(setOf(id1, id2), repo.observeSummaries().first().map { it.id }.toSet())
+            assertEquals(setOf(id3), repo.observeTrashSummaries().first().map { it.id }.toSet())
+
+            val purgedCount = repo.permanentlyDeleteItems(setOf(id3))
+            assertEquals(1, purgedCount)
+            assertEquals(0, repo.observeTrashSummaries().first().size)
+        } finally {
+            repo.lockVault()
+            context.deleteDatabase(VaultRoomDatabase.DATABASE_NAME)
+        }
+    }
+
+    @Test
+    fun `vault list select all and move to trash invokes batch delete callback`() {
+        val sampleItems = (1..5).map { idx ->
+            VaultItemSummary(
+                id = "vault-$idx",
+                category = VaultCategory.PASSWORD,
+                title = "Service $idx",
+                subtitle = "user$idx@example.com",
+                isFavorite = false,
+                createdAt = 100L,
+                updatedAt = 200L
+            )
+        }
+        var deletedIds: Set<String>? = null
+
+        composeTestRule.setContent {
+            VaultMintTheme {
+                VaultListScreen(
+                    items = sampleItems,
+                    searchQuery = "",
+                    selectedCategory = null,
+                    favoritesOnly = false,
+                    trashCount = 0,
+                    onSearchChange = {},
+                    onSelectCategory = {},
+                    onToggleFavoritesOnly = {},
+                    onToggleItemFavorite = { _, _ -> },
+                    onDeleteItems = { deletedIds = it },
+                    onOpenItem = {}
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("vault_select_mode_button").performClick()
+        composeTestRule.onNodeWithTag("vault_select_all_button").performClick()
+        composeTestRule.onNodeWithTag("vault_delete_selected_button").performClick()
+        composeTestRule.onNodeWithTag("confirm_vault_batch_delete").performClick()
+
+        assertEquals(sampleItems.map { it.id }.toSet(), deletedIds)
+    }
+
+    @Test
+    fun `authenticator select all and delete moves selected keys to trash`() {
+        val sampleAccounts = (1..4).map { idx ->
+            CachedAuthenticatorAccount(
+                id = "auth-$idx",
+                title = "Service $idx",
+                accountName = "user$idx@example.com",
+                issuer = "Service $idx",
+                isFavorite = false,
+                secretBase32 = "JBSWY3DPEHPK3PXP",
+                algorithm = TotpAlgorithm.SHA1,
+                digits = 6,
+                periodSeconds = 30
+            )
+        }
+        var deletedIds: Set<String>? = null
+
+        composeTestRule.setContent {
+            VaultMintTheme {
+                AuthenticatorScreen(
+                    accounts = sampleAccounts,
+                    folders = emptyList(),
+                    trashCount = 1,
+                    onScanQr = {},
+                    onAddManualAccount = {},
+                    onAddFromUri = { _, _ -> },
+                    onDeleteAccounts = { deletedIds = it },
+                    onCopyCode = { _, _ -> },
+                    onOpenAccount = {}
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("auth_select_mode_button").performClick()
+        composeTestRule.onNodeWithText("All").performClick()
+        composeTestRule.onNodeWithTag("auth_delete_selected_button").performClick()
+        composeTestRule.onNodeWithTag("confirm_auth_batch_delete").performClick()
+
+        assertEquals(sampleAccounts.map { it.id }.toSet(), deletedIds)
+    }
+
+    @Test
+    fun `trash screen supports select all batch restore and restore all`() {
+        val trashed = (1..3).map { idx ->
+            VaultItemSummary(
+                id = "trash-$idx",
+                category = VaultCategory.PASSWORD,
+                title = "Deleted $idx",
+                subtitle = "user$idx@test",
+                isFavorite = false,
+                createdAt = 100L,
+                updatedAt = 200L,
+                deletedAt = 300L
+            )
+        }
+        var restoredIds: Set<String>? = null
+
+        composeTestRule.setContent {
+            VaultMintTheme {
+                TrashScreen(
+                    trashItems = trashed,
+                    onRestore = {},
+                    onRestoreItems = { restoredIds = it },
+                    onPermanentlyDelete = {},
+                    onPermanentlyDeleteItems = {},
+                    onEmptyTrash = {},
+                    onBack = {}
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("trash_select_mode_button").performClick()
+        composeTestRule.onNodeWithTag("trash_select_all_button").performClick()
+        composeTestRule.onNodeWithTag("trash_restore_selected_button").performClick()
+
+        assertEquals(trashed.map { it.id }.toSet(), restoredIds)
+
+        restoredIds = null
+        composeTestRule.onNodeWithTag("restore_all_trash_button").performClick()
+        composeTestRule.onNodeWithTag("confirm_restore_all_trash").performClick()
+        assertEquals(trashed.map { it.id }.toSet(), restoredIds)
+    }
 }
+

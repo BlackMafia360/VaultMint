@@ -606,6 +606,17 @@ class VaultViewModel(
         }
     }
 
+    fun deleteCustomAuthFolder(folderName: String) {
+        val clean = folderName.trim()
+        if (clean.isEmpty()) return
+        recordActivity()
+        viewModelScope.launch {
+            runCatching { container.preferencesStore.removeCustomAuthFolder(clean) }
+                .onSuccess { _statusMessage.value = "Deleted empty folder \"$clean\"." }
+                .onFailure { _statusMessage.value = it.localizedMessage ?: "Could not remove folder." }
+        }
+    }
+
     fun moveAuthenticatorAccountsToFolder(accountIds: Set<String>, folderName: String) {
         val idsSnapshot = accountIds.toSet()
         if (idsSnapshot.isEmpty()) return
@@ -683,6 +694,20 @@ class VaultViewModel(
         }
     }
 
+    fun deleteItems(ids: Set<String>) {
+        val idsSnapshot = ids.toSet()
+        if (idsSnapshot.isEmpty()) return
+        recordActivity()
+        viewModelScope.launch {
+            try {
+                val count = container.vaultRepository.deleteItems(idsSnapshot)
+                _statusMessage.value = "Moved $count ${if (count == 1) "item" else "items"} to Trash."
+            } catch (e: Exception) {
+                _statusMessage.value = e.localizedMessage ?: "Failed to move items to Trash."
+            }
+        }
+    }
+
     fun restoreItem(id: String) {
         recordActivity()
         viewModelScope.launch {
@@ -692,12 +717,38 @@ class VaultViewModel(
         }
     }
 
+    fun restoreItems(ids: Set<String>) {
+        val idsSnapshot = ids.toSet()
+        if (idsSnapshot.isEmpty()) return
+        recordActivity()
+        viewModelScope.launch {
+            runCatching { container.vaultRepository.restoreItems(idsSnapshot) }
+                .onSuccess { count ->
+                    _statusMessage.value = "Restored $count ${if (count == 1) "item" else "items"} to vault."
+                }
+                .onFailure { _statusMessage.value = it.localizedMessage ?: "Failed to restore items." }
+        }
+    }
+
     fun permanentlyDeleteItem(id: String) {
         recordActivity()
         viewModelScope.launch {
             runCatching { container.vaultRepository.permanentlyDeleteItem(id) }
                 .onSuccess { _statusMessage.value = "Item permanently deleted." }
                 .onFailure { _statusMessage.value = it.localizedMessage ?: "Failed to delete item." }
+        }
+    }
+
+    fun permanentlyDeleteItems(ids: Set<String>) {
+        val idsSnapshot = ids.toSet()
+        if (idsSnapshot.isEmpty()) return
+        recordActivity()
+        viewModelScope.launch {
+            runCatching { container.vaultRepository.permanentlyDeleteItems(idsSnapshot) }
+                .onSuccess { count ->
+                    _statusMessage.value = "Permanently deleted $count ${if (count == 1) "item" else "items"}."
+                }
+                .onFailure { _statusMessage.value = it.localizedMessage ?: "Failed to delete items." }
         }
     }
 

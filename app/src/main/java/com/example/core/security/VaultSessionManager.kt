@@ -94,7 +94,10 @@ class VaultSessionManager(
     }
 
     fun onAppBackgrounded() {
-        if (_lockState.value == VaultLockState.UNLOCKED && lockOnBackground && !isExternalSystemFlowActive()) {
+        if (_lockState.value == VaultLockState.UNLOCKED &&
+            (lockOnBackground || autoLockTimeout == AutoLockTimeout.IMMEDIATE) &&
+            !isExternalSystemFlowActive()
+        ) {
             lock()
         }
     }

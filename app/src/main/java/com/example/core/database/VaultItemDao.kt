@@ -38,14 +38,23 @@ interface VaultItemDao {
     @Query("UPDATE vault_items SET deleted_at = :deletedAt WHERE id = :id")
     suspend fun softDeleteById(id: String, deletedAt: Long)
 
+    @Query("UPDATE vault_items SET deleted_at = :deletedAt WHERE id IN (:ids)")
+    suspend fun softDeleteByIds(ids: List<String>, deletedAt: Long)
+
     @Query("UPDATE vault_items SET deleted_at = NULL, updated_at = :updatedAt WHERE id = :id")
     suspend fun restoreById(id: String, updatedAt: Long)
+
+    @Query("UPDATE vault_items SET deleted_at = NULL, updated_at = :updatedAt WHERE id IN (:ids)")
+    suspend fun restoreByIds(ids: List<String>, updatedAt: Long)
 
     @Query("DELETE FROM vault_items WHERE deleted_at IS NOT NULL")
     suspend fun emptyTrash()
 
     @Query("DELETE FROM vault_items WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM vault_items WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
 
     @Query("DELETE FROM vault_items")
     suspend fun deleteAll()

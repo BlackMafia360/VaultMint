@@ -320,6 +320,7 @@ private fun UnlockedVaultShell(
                             onSelectCategory = viewModel::setSelectedCategory,
                             onToggleFavoritesOnly = viewModel::setFavoritesOnly,
                             onToggleItemFavorite = viewModel::toggleFavorite,
+                            onDeleteItems = viewModel::deleteItems,
                             onOpenItem = { id -> navController.navigate(ItemDetailRoute(id)) },
                             onOpenTrash = { navController.navigate(TrashRoute) }
                         )
@@ -328,10 +329,12 @@ private fun UnlockedVaultShell(
                     composable<AuthenticatorRoute> {
                         val authenticatorAccounts by viewModel.authenticatorAccounts.collectAsStateWithLifecycle()
                         val authFolders by viewModel.authFolders.collectAsStateWithLifecycle()
+                        val trashSummaries by viewModel.trashSummaries.collectAsStateWithLifecycle()
 
                         AuthenticatorScreen(
                             accounts = authenticatorAccounts,
                             folders = authFolders,
+                            trashCount = trashSummaries.size,
                             onScanQr = { navController.navigate(QrScannerRoute) },
                             onAddManualAccount = { account ->
                                 viewModel.saveItem(null, account, isFavorite = false)
@@ -339,6 +342,9 @@ private fun UnlockedVaultShell(
                             onAddFromUri = viewModel::addAuthenticatorFromUri,
                             onCreateFolder = viewModel::createAuthFolder,
                             onMoveAccountsToFolder = viewModel::moveAuthenticatorAccountsToFolder,
+                            onDeleteAccounts = viewModel::deleteItems,
+                            onDeleteEmptyFolder = viewModel::deleteCustomAuthFolder,
+                            onOpenTrash = { navController.navigate(TrashRoute) },
                             onCopyCode = viewModel::copySecret,
                             onOpenAccount = { id -> navController.navigate(ItemDetailRoute(id)) }
                         )
@@ -399,7 +405,9 @@ private fun UnlockedVaultShell(
                         TrashScreen(
                             trashItems = trashSummaries,
                             onRestore = viewModel::restoreItem,
+                            onRestoreItems = viewModel::restoreItems,
                             onPermanentlyDelete = viewModel::permanentlyDeleteItem,
+                            onPermanentlyDeleteItems = viewModel::permanentlyDeleteItems,
                             onEmptyTrash = viewModel::emptyTrash,
                             onBack = { navController.popBackStack() }
                         )
@@ -427,7 +435,11 @@ private fun UnlockedVaultShell(
                                 navController.navigate(ItemEditorRoute(itemId = id))
                             },
                             onDelete = { id ->
-                                viewModel.deleteItem(id) { navController.popBackStack() }
+                                viewModel.deleteItem(id) {
+                                    if (navController.currentBackStackEntry?.destination?.hasRoute<ItemDetailRoute>() == true) {
+                                        navController.popBackStack()
+                                    }
+                                }
                             },
                             onBack = { navController.popBackStack() }
                         )
@@ -453,7 +465,11 @@ private fun UnlockedVaultShell(
                                     payload = payload,
                                     isFavorite = fav,
                                     onError = onError,
-                                    onDone = { navController.popBackStack() }
+                                    onDone = {
+                                        if (navController.currentBackStackEntry?.destination?.hasRoute<ItemEditorRoute>() == true) {
+                                            navController.popBackStack()
+                                        }
+                                    }
                                 )
                             },
                             onCancel = { navController.popBackStack() }

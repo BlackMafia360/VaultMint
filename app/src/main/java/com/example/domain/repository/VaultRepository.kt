@@ -41,8 +41,11 @@ interface VaultRepository {
 
     suspend fun toggleFavorite(id: String, isFavorite: Boolean)
     suspend fun deleteItem(id: String)
+    suspend fun deleteItems(ids: Set<String>): Int
     suspend fun restoreItem(id: String)
+    suspend fun restoreItems(ids: Set<String>): Int
     suspend fun permanentlyDeleteItem(id: String)
+    suspend fun permanentlyDeleteItems(ids: Set<String>): Int
     suspend fun emptyTrash()
     suspend fun replaceAllItems(items: List<DecryptedVaultItem>)
     suspend fun mergeItems(

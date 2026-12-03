@@ -1,6 +1,10 @@
 package com.example.features.vault
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,14 +23,24 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Clear
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.HealthAndSafety
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,7 +58,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,6 +74,7 @@ import com.example.ui.components.VaultCard
 import com.example.ui.components.accentColor
 import com.example.ui.components.icon
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VaultListScreen(
     items: List<VaultItemSummary>,
@@ -70,10 +87,51 @@ fun VaultListScreen(
     onSelectCategory: (VaultCategory?) -> Unit,
     onToggleFavoritesOnly: (Boolean) -> Unit,
     onToggleItemFavorite: (String, Boolean) -> Unit,
+    onDeleteItems: (Set<String>) -> Unit = {},
     onOpenItem: (String) -> Unit,
     onOpenTrash: () -> Unit = {}
 ) {
+    val haptics = LocalHapticFeedback.current
     var showHealthDialog by remember { mutableStateOf(false) }
+    var selectionModeActive by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+
+    val validIds = remember(items) { items.map { it.id }.toSet() }
+    val activeSelection = remember(selectedIds, validIds) { selectedIds.intersect(validIds) }
+    val inSelectionMode = selectionModeActive || activeSelection.isNotEmpty()
+
+    BackHandler(enabled = inSelectionMode) {
+        selectionModeActive = false
+        selectedIds = emptySet()
+    }
+
+    if (showBatchDeleteConfirm && activeSelection.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteConfirm = false },
+            title = { Text("Move ${activeSelection.size} ${if (activeSelection.size == 1) "Item" else "Items"} to Trash?") },
+            text = {
+                Text("Selected items will be moved to Trash. You can restore or permanently delete them anytime from Trash.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val idsSnapshot = activeSelection.toSet()
+                        showBatchDeleteConfirm = false
+                        selectionModeActive = false
+                        selectedIds = emptySet()
+                        onDeleteItems(idsSnapshot)
+                    },
+                    modifier = Modifier.testTag("confirm_vault_batch_delete")
+                ) {
+                    Text("Move to Trash", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchDeleteConfirm = false }) { Text("Cancel") }
+            }
+        )
+    }
 
     if (showHealthDialog) {
         PasswordHealthDialog(
@@ -87,16 +145,83 @@ fun VaultListScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        if (inSelectionMode) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = {
+                                selectionModeActive = false
+                                selectedIds = emptySet()
+                            },
+                            modifier = Modifier.testTag("vault_selection_cancel")
+                        ) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Cancel selection")
+                        }
+                        Text(
+                            text = "${activeSelection.size} selected",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = {
+                                val visibleIds = items.map { it.id }.toSet()
+                                selectedIds = if (visibleIds.isNotEmpty() && activeSelection.containsAll(visibleIds)) {
+                                    emptySet()
+                                } else {
+                                    visibleIds
+                                }
+                            },
+                            modifier = Modifier.testTag("vault_select_all_button")
+                        ) {
+                            val allSelected = items.isNotEmpty() && activeSelection.containsAll(items.map { it.id })
+                            Text(if (allSelected) "None" else "All")
+                        }
+                        Button(
+                            onClick = { showBatchDeleteConfirm = true },
+                            enabled = activeSelection.isNotEmpty(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            ),
+                            modifier = Modifier.testTag("vault_delete_selected_button")
+                        ) {
+                            Icon(Icons.Outlined.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Trash")
+                        }
+                    }
+                }
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = if (inSelectionMode) 4.dp else 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 OutlinedTextField(
                     value = searchQuery,
@@ -116,17 +241,39 @@ fun VaultListScreen(
                         .weight(1f)
                         .testTag("vault_search_input")
                 )
+                if (items.isNotEmpty() && !inSelectionMode) {
+                    IconButton(
+                        onClick = { selectionModeActive = true },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("vault_select_mode_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Checklist,
+                            contentDescription = "Select multiple items",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 IconButton(
                     onClick = onOpenTrash,
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .testTag("vault_open_trash_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.DeleteOutline,
-                        contentDescription = if (trashCount > 0) "Trash ($trashCount items)" else "Trash",
-                        tint = if (trashCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    BadgedBox(
+                        badge = {
+                            if (trashCount > 0) {
+                                Badge { Text(if (trashCount > 99) "99+" else "$trashCount") }
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = if (trashCount > 0) "Trash ($trashCount items)" else "Trash",
+                            tint = if (trashCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
@@ -243,18 +390,53 @@ fun VaultListScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(items, key = { it.id }) { item ->
-                    VaultCard(
-                        onClick = { onOpenItem(item.id) },
+                    val isSelected = activeSelection.contains(item.id)
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        },
+                        border = BorderStroke(
+                            width = if (isSelected) 2.dp else 1.dp,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.medium)
+                            .combinedClickable(
+                                onClick = {
+                                    if (inSelectionMode) {
+                                        selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
+                                    } else {
+                                        onOpenItem(item.id)
+                                    }
+                                },
+                                onLongClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    selectionModeActive = true
+                                    selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
+                                }
+                            )
                             .testTag("vault_item_card_${item.id}")
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            ServiceMonogramBadge(label = item.title)
+                            if (inSelectionMode) {
+                                Icon(
+                                    imageVector = if (isSelected) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                                    contentDescription = if (isSelected) "Selected" else "Not selected",
+                                    tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                ServiceMonogramBadge(label = item.title)
+                            }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = item.title,
@@ -270,15 +452,17 @@ fun VaultListScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            IconButton(
-                                onClick = { onToggleItemFavorite(item.id, !item.isFavorite) },
-                                modifier = Modifier.minimumInteractiveComponentSize()
-                            ) {
-                                Icon(
-                                    imageVector = if (item.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                                    contentDescription = if (item.isFavorite) "Remove from favorites" else "Add to favorites",
-                                    tint = if (item.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            if (!inSelectionMode) {
+                                IconButton(
+                                    onClick = { onToggleItemFavorite(item.id, !item.isFavorite) },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(
+                                        imageVector = if (item.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                                        contentDescription = if (item.isFavorite) "Remove from favorites" else "Add to favorites",
+                                        tint = if (item.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }

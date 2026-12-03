@@ -68,6 +68,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.example.PendingCsvImportState
 import com.example.PendingRestoreState
 import com.example.R
@@ -855,11 +857,19 @@ fun SettingsScreen(
         // Android Autofill
         item {
             SectionHeader(stringResource(R.string.settings_autofill))
-            val isAutofillEnabled = remember {
+            var isAutofillEnabled by remember {
+                mutableStateOf(
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        context.getSystemService(AutofillManager::class.java)?.hasEnabledAutofillServices() == true
+                    } else {
+                        false
+                    }
+                )
+            }
+            LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.getSystemService(AutofillManager::class.java)?.hasEnabledAutofillServices() == true
-                } else {
-                    false
+                    isAutofillEnabled =
+                        context.getSystemService(AutofillManager::class.java)?.hasEnabledAutofillServices() == true
                 }
             }
             VaultCard(modifier = Modifier.fillMaxWidth()) {

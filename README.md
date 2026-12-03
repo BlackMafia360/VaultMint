@@ -54,12 +54,30 @@ VaultMint is a lightweight, privacy-first native Android password manager and TO
 
 ## Screenshots
 
-- *Placeholder: Onboarding & Master Password Setup*
-- *Placeholder: Home Security Overview Dashboard*
-- *Placeholder: 7-Category Encrypted Vault & Password Health*
-- *Placeholder: Live TOTP Authenticator, Folders & QR Scanner*
-- *Placeholder: Secret Generator (Password & Passphrase)*
-- *Placeholder: Settings, Encrypted Backup & Autofill*
+<p align="center">
+<table>
+  <tr>
+    <td align="center"><strong>Home Dashboard & Security Score</strong></td>
+    <td align="center"><strong>Encrypted Vault & Categories</strong></td>
+    <td align="center"><strong>2FA Authenticator & Folders</strong></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/dashboard.png" alt="Home Security Overview Dashboard" width="230" /></td>
+    <td align="center"><img src="docs/screenshots/vault.png" alt="7-Category Encrypted Vault" width="230" /></td>
+    <td align="center"><img src="docs/screenshots/authenticator.png" alt="Live TOTP Authenticator and Folders" width="230" /></td>
+  </tr>
+  <tr>
+    <td align="center"><strong>Password & Passphrase Generator</strong></td>
+    <td align="center"><strong>Security Settings</strong></td>
+    <td align="center"><strong>Backup, CSV Import & Autofill</strong></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/generator.png" alt="Password and Passphrase Generator" width="230" /></td>
+    <td align="center"><img src="docs/screenshots/settings.png" alt="VaultMint Security Settings" width="230" /></td>
+    <td align="center"><img src="docs/screenshots/settings2.png" alt="Encrypted Backup, CSV Import and Autofill" width="230" /></td>
+  </tr>
+</table>
+</p>
 
 ---
 
