@@ -112,6 +112,35 @@ fun VaultCard(
 }
 
 @Composable
+fun ServiceMonogramBadge(
+    label: String,
+    modifier: Modifier = Modifier,
+    sizeDp: androidx.compose.ui.unit.Dp = 40.dp
+) {
+    val clean = label.trim()
+    val initial = clean.firstOrNull()?.uppercaseChar()?.toString() ?: "V"
+    val bucket = (clean.lowercase().hashCode() and 0x7FFFFFFF) % 3
+    val (bgColor, fgColor) = when (bucket) {
+        0 -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        1 -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+        else -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+    }
+    androidx.compose.material3.Surface(
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+        color = bgColor,
+        modifier = modifier.size(sizeDp)
+    ) {
+        androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = initial,
+                style = MaterialTheme.typography.titleMedium,
+                color = fgColor
+            )
+        }
+    }
+}
+
+@Composable
 fun SecretFieldRow(
     label: String,
     value: String,

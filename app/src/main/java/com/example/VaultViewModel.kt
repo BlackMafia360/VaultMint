@@ -84,6 +84,22 @@ data class VaultDashboardMetrics(
     val categoryCounts: Map<VaultCategory, Int> = emptyMap()
 )
 
+enum class SecurityRecommendationTarget {
+    SETTINGS,
+    VAULT_HEALTH
+}
+
+data class SecurityRecommendation(
+    val title: String,
+    val target: SecurityRecommendationTarget
+)
+
+data class VaultSecurityScore(
+    val score: Int = 0,
+    val statusLabel: String = "Checking...",
+    val recommendations: List<SecurityRecommendation> = emptyList()
+)
+
 data class PendingRestoreState(
     val sourceLabel: String,
     val rawBytes: ByteArray,
@@ -184,37 +200,33 @@ class VaultViewModel(
         container.vaultRepository.observeTrashSummaries()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // Decrypt 2FA accounts ONLY when authenticator items or unlock state change (never on a 1s timer),
-    // preventing continuous SQLite/AES churn and preserving inactivity AutoLockTimeout.
-    private val authenticatorMetaKey = allSummaries
-        .map { summaries ->
-            summaries.filter { it.category == VaultCategory.AUTHENTICATOR }
-                .map { "${it.id}:${it.updatedAt}:${it.isFavorite}:${it.title}" }
-        }
+    // Decrypt 2FA accounts ONLY when authenticator summaries or unlock state change, strictly on Dispatchers.IO.
+    private val authenticatorSummaries = allSummaries
+        .map { summaries -> summaries.filter { it.category == VaultCategory.AUTHENTICATOR } }
         .distinctUntilChanged()
 
     val authenticatorAccounts: StateFlow<List<CachedAuthenticatorAccount>> = combine(
-        authenticatorMetaKey,
-        allSummaries,
+        authenticatorSummaries,
         lockState
-    ) { _, summaries, state ->
+    ) { authSummaries, state ->
         if (state != VaultLockState.UNLOCKED) return@combine emptyList()
-        val authSummaries = summaries.filter { it.category == VaultCategory.AUTHENTICATOR }
-        authSummaries.mapNotNull { summary ->
-            val decrypted = runCatching { container.vaultRepository.getDecryptedItem(summary.id) }.getOrNull()
-            val payload = decrypted?.payload as? VaultSecretPayload.AuthenticatorAccount ?: return@mapNotNull null
-            CachedAuthenticatorAccount(
-                id = summary.id,
-                title = summary.title,
-                accountName = payload.accountName,
-                issuer = payload.issuer,
-                isFavorite = summary.isFavorite,
-                secretBase32 = payload.secretBase32,
-                algorithm = payload.algorithm,
-                digits = payload.digits,
-                periodSeconds = payload.periodSeconds,
-                folderName = payload.folderName.trim()
-            )
+        withContext(Dispatchers.IO) {
+            authSummaries.mapNotNull { summary ->
+                val decrypted = runCatching { container.vaultRepository.getDecryptedItem(summary.id) }.getOrNull()
+                val payload = decrypted?.payload as? VaultSecretPayload.AuthenticatorAccount ?: return@mapNotNull null
+                CachedAuthenticatorAccount(
+                    id = summary.id,
+                    title = summary.title,
+                    accountName = payload.accountName,
+                    issuer = payload.issuer,
+                    isFavorite = summary.isFavorite,
+                    secretBase32 = payload.secretBase32,
+                    algorithm = payload.algorithm,
+                    digits = payload.digits,
+                    periodSeconds = payload.periodSeconds,
+                    folderName = payload.folderName.trim()
+                )
+            }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -229,28 +241,26 @@ class VaultViewModel(
             .sortedBy { it.lowercase() }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val passwordMetaKey = allSummaries
-        .map { summaries ->
-            summaries.filter { it.category == VaultCategory.PASSWORD }
-                .map { "${it.id}:${it.updatedAt}:${it.title}" }
-        }
+    private val passwordSummaries = allSummaries
+        .map { summaries -> summaries.filter { it.category == VaultCategory.PASSWORD } }
         .distinctUntilChanged()
 
     private val cachedPasswordSnapshots: StateFlow<List<CachedPasswordSnapshot>> = combine(
-        passwordMetaKey,
-        allSummaries,
+        passwordSummaries,
         lockState
-    ) { _, summaries, state ->
+    ) { pwSummaries, state ->
         if (state != VaultLockState.UNLOCKED) return@combine emptyList()
-        summaries.filter { it.category == VaultCategory.PASSWORD }.mapNotNull { summary ->
-            val decrypted = runCatching { container.vaultRepository.getDecryptedItem(summary.id) }.getOrNull()
-            val payload = decrypted?.payload as? VaultSecretPayload.PasswordAccount ?: return@mapNotNull null
-            CachedPasswordSnapshot(
-                id = summary.id,
-                title = summary.title,
-                subtitle = summary.subtitle,
-                password = payload.password
-            )
+        withContext(Dispatchers.IO) {
+            pwSummaries.mapNotNull { summary ->
+                val decrypted = runCatching { container.vaultRepository.getDecryptedItem(summary.id) }.getOrNull()
+                val payload = decrypted?.payload as? VaultSecretPayload.PasswordAccount ?: return@mapNotNull null
+                CachedPasswordSnapshot(
+                    id = summary.id,
+                    title = summary.title,
+                    subtitle = summary.subtitle,
+                    password = payload.password
+                )
+            }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -290,6 +300,65 @@ class VaultViewModel(
             )
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VaultPasswordHealth())
+
+    val securityScore: StateFlow<VaultSecurityScore> = combine(
+        securityPrefs,
+        passwordHealth,
+        backupStatus,
+        dashboardMetrics
+    ) { prefs, pwHealth, backup, metrics ->
+        var score = 25 // Baseline: Argon2id + SQLCipher + AES-256-GCM encryption
+        val recommendations = mutableListOf<SecurityRecommendation>()
+
+        if (prefs.biometricEnabled) {
+            score += 20
+        } else {
+            recommendations += SecurityRecommendation("Enable Biometric Unlock", SecurityRecommendationTarget.SETTINGS)
+        }
+
+        if (prefs.autoLockTimeout != AutoLockTimeout.NEVER) {
+            score += 15
+        } else {
+            recommendations += SecurityRecommendation("Enable Auto-Lock Timer", SecurityRecommendationTarget.SETTINGS)
+        }
+
+        if (prefs.requireReauthOnReveal) {
+            score += 10
+        } else {
+            recommendations += SecurityRecommendation("Require Re-auth on Reveal", SecurityRecommendationTarget.SETTINGS)
+        }
+
+        val issueCount = pwHealth.reusedItems.size + pwHealth.weakItems.size
+        if (metrics.passwordCount == 0 || issueCount == 0) {
+            score += 15
+        } else {
+            val penaltyReduction = (issueCount * 5).coerceAtMost(15)
+            score += (15 - penaltyReduction)
+            recommendations += SecurityRecommendation(
+                "Fix $issueCount ${if (issueCount == 1) "password issue" else "password issues"}",
+                SecurityRecommendationTarget.VAULT_HEALTH
+            )
+        }
+
+        if (backup.driveConnected || backup.lastSuccessTimestamp != null) {
+            score += 15
+        } else {
+            recommendations += SecurityRecommendation("Set Up Encrypted Backup", SecurityRecommendationTarget.SETTINGS)
+        }
+
+        val label = when {
+            score >= 90 -> "Fortress Protected"
+            score >= 70 -> "Strong Security"
+            score >= 50 -> "Needs Attention"
+            else -> "Action Recommended"
+        }
+
+        VaultSecurityScore(
+            score = score.coerceIn(0, 100),
+            statusLabel = label,
+            recommendations = recommendations
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VaultSecurityScore())
 
     init {
         refreshBiometricState()
@@ -518,7 +587,8 @@ class VaultViewModel(
     }
 
     fun moveAuthenticatorAccountsToFolder(accountIds: Set<String>, folderName: String) {
-        if (accountIds.isEmpty()) return
+        val idsSnapshot = accountIds.toSet()
+        if (idsSnapshot.isEmpty()) return
         val cleanFolder = folderName.trim()
         recordActivity()
         viewModelScope.launch {
@@ -526,17 +596,7 @@ class VaultViewModel(
                 if (cleanFolder.isNotEmpty()) {
                     container.preferencesStore.addCustomAuthFolder(cleanFolder)
                 }
-                var movedCount = 0
-                accountIds.forEach { id ->
-                    val item = container.vaultRepository.getDecryptedItem(id)
-                    val payload = item?.payload as? VaultSecretPayload.AuthenticatorAccount ?: return@forEach
-                    container.vaultRepository.saveItem(
-                        id = item.id,
-                        payload = payload.copy(folderName = cleanFolder),
-                        isFavorite = item.isFavorite
-                    )
-                    movedCount++
-                }
+                val movedCount = container.vaultRepository.moveAuthenticatorAccountsToFolder(idsSnapshot, cleanFolder)
                 _statusMessage.value = if (cleanFolder.isEmpty()) {
                     "Removed $movedCount ${if (movedCount == 1) "key" else "keys"} from folder."
                 } else {

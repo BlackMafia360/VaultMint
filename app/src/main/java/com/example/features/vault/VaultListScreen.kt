@@ -53,6 +53,7 @@ import com.example.R
 import com.example.VaultPasswordHealth
 import com.example.data.models.VaultCategory
 import com.example.data.models.VaultItemSummary
+import com.example.ui.components.ServiceMonogramBadge
 import com.example.ui.components.VaultCard
 import com.example.ui.components.accentColor
 import com.example.ui.components.icon
@@ -130,23 +131,27 @@ fun VaultListScreen(
             }
 
             val issueCount = passwordHealth.reusedItems.size + passwordHealth.weakItems.size
-            if (passwordHealth.totalPasswords > 0 && issueCount > 0) {
+            if (passwordHealth.totalPasswords > 0) {
                 AssistChip(
                     onClick = { showHealthDialog = true },
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Outlined.HealthAndSafety,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
+                            tint = if (issueCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(18.dp)
                         )
                     },
                     label = {
-                        val parts = buildList {
-                            if (passwordHealth.reusedItems.isNotEmpty()) add("${passwordHealth.reusedItems.size} reused")
-                            if (passwordHealth.weakItems.isNotEmpty()) add("${passwordHealth.weakItems.size} weak")
+                        if (issueCount > 0) {
+                            val parts = buildList {
+                                if (passwordHealth.reusedItems.isNotEmpty()) add("${passwordHealth.reusedItems.size} reused")
+                                if (passwordHealth.weakItems.isNotEmpty()) add("${passwordHealth.weakItems.size} weak")
+                            }
+                            Text("Password Health: ${parts.joinToString(" • ")}")
+                        } else {
+                            Text("Password Health: All ${passwordHealth.totalPasswords} Strong")
                         }
-                        Text("Password Health: ${parts.joinToString(" • ")}")
                     },
                     modifier = Modifier.testTag("password_health_chip")
                 )
@@ -249,11 +254,7 @@ fun VaultListScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Icon(
-                                imageVector = item.category.icon(),
-                                contentDescription = item.category.displayName,
-                                tint = item.category.accentColor()
-                            )
+                            ServiceMonogramBadge(label = item.title)
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = item.title,

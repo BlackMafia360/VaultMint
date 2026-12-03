@@ -75,11 +75,58 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("totp_card_id-1").performTouchInput { longClick() }
         composeTestRule.onNodeWithText("All").performClick()
         composeTestRule.onNodeWithTag("auth_move_to_folder_button").performClick()
-        composeTestRule.onNodeWithText("ChatGPT").performClick()
+        composeTestRule.onNodeWithTag("move_folder_option_chatgpt").performClick()
 
-        assertTrue(movedArgs != null)
-        assertEquals(20, movedArgs!!.first.size)
-        assertEquals("ChatGPT", movedArgs!!.second)
+        val result = movedArgs
+        assertTrue(result != null)
+        assertEquals(20, result!!.first.size)
+        assertEquals("ChatGPT", result.second)
+    }
+
+    @Test
+    fun `repository batch moveAuthenticatorAccountsToFolder moves 25 items atomically`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.deleteDatabase(VaultRoomDatabase.DATABASE_NAME)
+        val prefs = com.example.data.local.VaultPreferencesStore(context)
+        val session = com.example.core.security.VaultSessionManager()
+        val bio = com.example.core.biometric.KeystoreBiometricManager(context)
+        val repo = com.example.data.repository.VaultRepositoryImpl(
+            context = context,
+            preferencesStore = prefs,
+            sessionManager = session,
+            biometricManager = bio,
+            customOpenHelperFactoryProvider = { FrameworkSQLiteOpenHelperFactory() }
+        )
+
+        try {
+            repo.initializeVault("StrongMaster!123".toCharArray())
+            val ids = (1..25).map { idx ->
+                repo.saveItem(
+                    id = null,
+                    payload = com.example.data.models.VaultSecretPayload.AuthenticatorAccount(
+                        accountName = "user$idx@openai.test",
+                        issuer = "ChatGPT",
+                        secretBase32 = "JBSWY3DPEHPK3PXP",
+                        folderName = ""
+                    ),
+                    isFavorite = false
+                )
+            }.toSet()
+
+            val movedCount = repo.moveAuthenticatorAccountsToFolder(ids, "ChatGPT Team")
+            assertEquals(25, movedCount)
+
+            val allAfterMove = repo.getAllDecryptedItems()
+            assertEquals(25, allAfterMove.size)
+            assertTrue(
+                allAfterMove.all {
+                    (it.payload as com.example.data.models.VaultSecretPayload.AuthenticatorAccount).folderName == "ChatGPT Team"
+                }
+            )
+        } finally {
+            repo.lockVault()
+            context.deleteDatabase(VaultRoomDatabase.DATABASE_NAME)
+        }
     }
 
     @Test

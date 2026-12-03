@@ -1,12 +1,14 @@
 package com.example.features.authenticator
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,8 +26,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.CreateNewFolder
@@ -35,6 +41,7 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -52,6 +59,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -62,6 +70,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -69,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import com.example.CachedAuthenticatorAccount
 import com.example.R
 import com.example.data.models.VaultSecretPayload
+import com.example.ui.components.ServiceMonogramBadge
 import com.example.ui.theme.MonoCodeStyle
 import kotlinx.coroutines.delay
 
@@ -82,7 +93,8 @@ data class AuthenticatorLiveItem(
     val issuer: String,
     val folderName: String,
     val isFavorite: Boolean,
-    val codeResult: TotpCodeResult
+    val codeResult: TotpCodeResult,
+    val nextCodeFormatted: String? = null
 )
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -98,11 +110,21 @@ fun AuthenticatorScreen(
     onCopyCode: (String, String) -> Unit,
     onOpenAccount: (String) -> Unit
 ) {
+    val haptics = LocalHapticFeedback.current
     var showManualDialog by remember { mutableStateOf(false) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showMoveToFolderDialog by remember { mutableStateOf(false) }
     var selectedFolderFilter by remember { mutableStateOf(FILTER_ALL) }
+    var searchQuery by remember { mutableStateOf("") }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var copiedAccountId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(copiedAccountId) {
+        if (copiedAccountId != null) {
+            delay(1800L)
+            copiedAccountId = null
+        }
+    }
 
     BackHandler(enabled = selectedIds.isNotEmpty()) {
         selectedIds = emptySet()
@@ -112,11 +134,22 @@ fun AuthenticatorScreen(
     val validAccountIds = remember(accounts) { accounts.map { it.id }.toSet() }
     val activeSelection = remember(selectedIds, validAccountIds) { selectedIds.intersect(validAccountIds) }
 
-    val filteredAccounts = remember(accounts, selectedFolderFilter) {
-        when (selectedFolderFilter) {
+    val filteredAccounts = remember(accounts, selectedFolderFilter, searchQuery) {
+        val folderFiltered = when (selectedFolderFilter) {
             FILTER_ALL -> accounts
             FILTER_UNFILED -> accounts.filter { it.folderName.isBlank() }
             else -> accounts.filter { it.folderName.equals(selectedFolderFilter, ignoreCase = true) }
+        }
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) {
+            folderFiltered
+        } else {
+            folderFiltered.filter { acc ->
+                acc.issuer.lowercase().contains(q) ||
+                    acc.accountName.lowercase().contains(q) ||
+                    acc.title.lowercase().contains(q) ||
+                    acc.folderName.lowercase().contains(q)
+            }
         }
     }
 
@@ -142,6 +175,20 @@ fun AuthenticatorScreen(
                 )
             }.getOrNull() ?: return@mapNotNull null
 
+            val nextCode = if (codeResult.remainingSeconds <= 5) {
+                runCatching {
+                    TotpEngine.generateCode(
+                        secretBase32 = account.secretBase32,
+                        timeMillis = nowMillis + account.periodSeconds * 1000L,
+                        periodSeconds = account.periodSeconds,
+                        digits = account.digits,
+                        algorithm = account.algorithm
+                    ).code
+                }.getOrNull()?.let(::formatOtpCode)
+            } else {
+                null
+            }
+
             AuthenticatorLiveItem(
                 id = account.id,
                 title = account.title,
@@ -149,7 +196,8 @@ fun AuthenticatorScreen(
                 issuer = account.issuer,
                 folderName = account.folderName,
                 isFavorite = account.isFavorite,
-                codeResult = codeResult
+                codeResult = codeResult,
+                nextCodeFormatted = nextCode
             )
         }
     }
@@ -193,9 +241,10 @@ fun AuthenticatorScreen(
             folders = folders,
             onDismiss = { showMoveToFolderDialog = false },
             onSelectFolder = { target ->
-                onMoveAccountsToFolder(activeSelection, target)
+                val idsSnapshot = activeSelection.toSet()
                 selectedIds = emptySet()
                 showMoveToFolderDialog = false
+                onMoveAccountsToFolder(idsSnapshot, target)
             }
         )
     }
@@ -282,6 +331,29 @@ fun AuthenticatorScreen(
             }
         }
 
+        if (accounts.isNotEmpty()) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search 2FA keys or folders") },
+                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = "Search 2FA") },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Outlined.Clear, contentDescription = "Clear search")
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 8.dp)
+                    .testTag("auth_search_input")
+            )
+        }
+
         // Folder Filter Strip
         LazyRow(
             modifier = Modifier.fillMaxWidth(),
@@ -289,7 +361,7 @@ fun AuthenticatorScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            item {
+            item(key = "chip_all") {
                 FilterChip(
                     selected = selectedFolderFilter == FILTER_ALL,
                     onClick = { selectedFolderFilter = FILTER_ALL },
@@ -300,7 +372,7 @@ fun AuthenticatorScreen(
             if (folders.isNotEmpty()) {
                 val unfiledCount = accounts.count { it.folderName.isBlank() }
                 if (unfiledCount > 0) {
-                    item {
+                    item(key = "chip_unfiled") {
                         FilterChip(
                             selected = selectedFolderFilter == FILTER_UNFILED,
                             onClick = {
@@ -311,7 +383,7 @@ fun AuthenticatorScreen(
                     }
                 }
             }
-            items(folders, key = { it }) { folder ->
+            items(folders, key = { "folder_${it.lowercase()}" }) { folder ->
                 val count = accounts.count { it.folderName.equals(folder, ignoreCase = true) }
                 FilterChip(
                     selected = selectedFolderFilter.equals(folder, ignoreCase = true),
@@ -333,7 +405,7 @@ fun AuthenticatorScreen(
                     modifier = Modifier.testTag("auth_folder_chip_${folder.lowercase()}")
                 )
             }
-            item {
+            item(key = "chip_new_folder") {
                 AssistChip(
                     onClick = { showCreateFolderDialog = true },
                     leadingIcon = {
@@ -363,15 +435,19 @@ fun AuthenticatorScreen(
                 )
                 Spacer(Modifier.height(14.dp))
                 Text(
-                    text = if (accounts.isEmpty()) "No 2FA Accounts Yet" else "No 2FA Keys in This Folder",
+                    text = when {
+                        accounts.isEmpty() -> "No 2FA Accounts Yet"
+                        searchQuery.isNotBlank() -> "No Matching 2FA Keys"
+                        else -> "No 2FA Keys in This Folder"
+                    },
                     style = MaterialTheme.typography.titleMedium
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = if (accounts.isEmpty()) {
-                        "Scan a QR code or enter a setup key manually. Long-press any 2FA card to organize keys into folders."
-                    } else {
-                        "Long-press any 2FA key in \"All\" and tap Move to organize keys into this folder."
+                    text = when {
+                        accounts.isEmpty() -> "Scan a QR code or enter a setup key manually. Long-press any 2FA card to organize keys into folders."
+                        searchQuery.isNotBlank() -> "Try a different service name, email, or folder."
+                        else -> "Long-press any 2FA key in \"All\" and tap Move to organize keys into this folder."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -393,6 +469,8 @@ fun AuthenticatorScreen(
                     val formattedCode = formatOtpCode(item.codeResult.code)
                     val isSelected = activeSelection.contains(item.id)
                     val inSelectionMode = activeSelection.isNotEmpty()
+                    val isRecentlyCopied = copiedAccountId == item.id
+                    val displayName = item.issuer.ifBlank { item.title }
 
                     Surface(
                         shape = MaterialTheme.shapes.medium,
@@ -417,6 +495,7 @@ fun AuthenticatorScreen(
                                     }
                                 },
                                 onLongClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
                                 }
                             )
@@ -431,7 +510,7 @@ fun AuthenticatorScreen(
                                 Row(
                                     modifier = Modifier.weight(1f),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     if (inSelectionMode) {
                                         Icon(
@@ -439,10 +518,12 @@ fun AuthenticatorScreen(
                                             contentDescription = if (isSelected) "Selected" else "Not selected",
                                             tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+                                    } else {
+                                        ServiceMonogramBadge(label = displayName)
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = item.issuer.ifBlank { item.title },
+                                            text = displayName,
                                             style = MaterialTheme.typography.titleMedium,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -475,26 +556,76 @@ fun AuthenticatorScreen(
                             Spacer(Modifier.height(12.dp))
 
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(MaterialTheme.shapes.small)
+                                    .clickable(enabled = !inSelectionMode) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        copiedAccountId = item.id
+                                        onCopyCode("2FA Code", item.codeResult.code)
+                                    }
+                                    .padding(vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(
-                                    text = formattedCode,
-                                    style = MonoCodeStyle,
-                                    color = if (isExpiring) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                                )
-                                IconButton(
-                                    onClick = { onCopyCode("2FA Code", item.codeResult.code) },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("copy_totp_${item.id}")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.ContentCopy,
-                                        contentDescription = "Copy 2FA code",
-                                        tint = MaterialTheme.colorScheme.primary
+                                Column {
+                                    Text(
+                                        text = formattedCode,
+                                        style = MonoCodeStyle,
+                                        color = if (isExpiring) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                                     )
+                                    if (item.nextCodeFormatted != null) {
+                                        Text(
+                                            text = "Next: ${item.nextCodeFormatted}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    AnimatedVisibility(visible = isRecentlyCopied) {
+                                        Surface(
+                                            shape = MaterialTheme.shapes.small,
+                                            color = MaterialTheme.colorScheme.primaryContainer
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Check,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Text(
+                                                    text = "Copied",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                                )
+                                            }
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            copiedAccountId = item.id
+                                            onCopyCode("2FA Code", item.codeResult.code)
+                                        },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("copy_totp_${item.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isRecentlyCopied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                                            contentDescription = "Copy 2FA code",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -562,16 +693,19 @@ private fun MoveToFolderDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (folders.isNotEmpty()) {
-                    LazyColumn(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 200.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                            .heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(folders) { folder ->
+                        folders.forEach { folder ->
                             FilledTonalButton(
                                 onClick = { onSelectFolder(folder) },
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("move_folder_option_${folder.lowercase()}")
                             ) {
                                 Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))

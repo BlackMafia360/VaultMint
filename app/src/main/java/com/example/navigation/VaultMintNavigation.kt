@@ -42,6 +42,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import com.example.SecurityRecommendationTarget
 import com.example.VaultMintContainer
 import com.example.VaultViewModel
 import com.example.core.security.VaultLockState
@@ -270,6 +271,7 @@ private fun UnlockedVaultShell(
                         val recentItems by viewModel.recentSummaries.collectAsStateWithLifecycle()
                         val securityPrefs by viewModel.securityPrefs.collectAsStateWithLifecycle()
                         val backupStatus by viewModel.backupStatus.collectAsStateWithLifecycle()
+                        val securityScore by viewModel.securityScore.collectAsStateWithLifecycle()
 
                         HomeDashboardScreen(
                             metrics = metrics,
@@ -277,11 +279,21 @@ private fun UnlockedVaultShell(
                             recentItems = recentItems,
                             securityPrefs = securityPrefs,
                             backupStatus = backupStatus,
+                            securityScore = securityScore,
                             onLockVault = viewModel::lockVault,
                             onAddItem = { navController.navigate(ItemEditorRoute()) },
                             onOpenGenerator = { navController.navigate(PasswordGeneratorRoute) },
                             onOpenQrScanner = { navController.navigate(QrScannerRoute) },
                             onOpenBackupSettings = { navigateTopLevel(SettingsRoute) },
+                            onRecommendationClick = { target ->
+                                when (target) {
+                                    SecurityRecommendationTarget.SETTINGS -> navigateTopLevel(SettingsRoute)
+                                    SecurityRecommendationTarget.VAULT_HEALTH -> {
+                                        viewModel.setSelectedCategory(VaultCategory.PASSWORD)
+                                        navigateTopLevel(VaultRoute)
+                                    }
+                                }
+                            },
                             onOpenItem = { id -> navController.navigate(ItemDetailRoute(id)) }
                         )
                     }

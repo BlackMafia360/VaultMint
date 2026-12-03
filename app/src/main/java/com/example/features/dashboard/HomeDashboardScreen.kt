@@ -1,10 +1,16 @@
 package com.example.features.dashboard
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,7 +26,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudQueue
@@ -29,7 +37,7 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Star
-import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,12 +46,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -52,7 +62,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.SecurityRecommendationTarget
 import com.example.VaultDashboardMetrics
+import com.example.VaultSecurityScore
 import com.example.data.local.AppSecurityPreferences
 import com.example.data.models.BackupSyncState
 import com.example.data.models.VaultBackupStatus
@@ -64,6 +76,7 @@ import java.text.DateFormat
 import java.util.Calendar
 import java.util.Date
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeDashboardScreen(
     metrics: VaultDashboardMetrics,
@@ -71,11 +84,13 @@ fun HomeDashboardScreen(
     recentItems: List<VaultItemSummary>,
     securityPrefs: AppSecurityPreferences,
     backupStatus: VaultBackupStatus,
+    securityScore: VaultSecurityScore = VaultSecurityScore(),
     onLockVault: () -> Unit,
     onAddItem: () -> Unit,
     onOpenGenerator: () -> Unit,
     onOpenQrScanner: () -> Unit,
     onOpenBackupSettings: () -> Unit,
+    onRecommendationClick: (SecurityRecommendationTarget) -> Unit = {},
     onOpenItem: (String) -> Unit
 ) {
     val greeting = remember {
@@ -191,35 +206,13 @@ fun HomeDashboardScreen(
             }
         }
 
-        // Security Overview
+        // Security Score & Overview
         item {
-            VaultCard(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.EnhancedEncryption,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = stringResource(R.string.section_security_overview),
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
-                SecurityStatusRow("Vault Encryption", "SQLCipher + AES-256-GCM + Argon2id")
-                SecurityStatusRow(
-                    "Biometric Unlock",
-                    if (securityPrefs.biometricEnabled) "Enabled (Hardware Keystore)" else "Master Password Only"
-                )
-                SecurityStatusRow("Auto-Lock", securityPrefs.autoLockTimeout.label)
-                SecurityStatusRow(
-                    "Reveal Protection",
-                    if (securityPrefs.requireReauthOnReveal) "Re-auth required" else "Unlocked session"
-                )
-            }
+            SecurityScoreCard(
+                securityScore = securityScore,
+                securityPrefs = securityPrefs,
+                onRecommendationClick = onRecommendationClick
+            )
         }
 
         // Quick Actions
@@ -459,25 +452,145 @@ private fun VaultStatPill(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SecurityStatusRow(title: String, value: String) {
-    Row(
+private fun SecurityScoreCard(
+    securityScore: VaultSecurityScore,
+    securityPrefs: AppSecurityPreferences,
+    onRecommendationClick: (SecurityRecommendationTarget) -> Unit
+) {
+    val targetFraction = (securityScore.score / 100f).coerceIn(0f, 1f)
+    val animatedSweep by animateFloatAsState(
+        targetValue = 360f * targetFraction,
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        label = "security_score_arc"
+    )
+    val scoreColor = when {
+        securityScore.score >= 85 -> MaterialTheme.colorScheme.primary
+        securityScore.score >= 60 -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.error
+    }
+    val trackColor = MaterialTheme.colorScheme.surfaceVariant
+
+    VaultCard(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+            .testTag("home_security_score_card")
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurface
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Box(
+                modifier = Modifier.size(68.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawArc(
+                        color = trackColor,
+                        startAngle = -90f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                    drawArc(
+                        color = scoreColor,
+                        startAngle = -90f,
+                        sweepAngle = animatedSweep,
+                        useCenter = false,
+                        style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "${securityScore.score}",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = scoreColor
+                    )
+                    Text(
+                        text = "/100",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.EnhancedEncryption,
+                        contentDescription = null,
+                        tint = scoreColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = securityScore.statusLabel,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+                Text(
+                    text = "SQLCipher • AES-256-GCM • Argon2id",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Auto-Lock: ${securityPrefs.autoLockTimeout.label} • ${if (securityPrefs.biometricEnabled) "Biometrics On" else "Password Only"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        if (securityScore.recommendations.isEmpty()) {
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.CheckCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "All security, password health, and backup checks passed.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+        } else {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                securityScore.recommendations.forEach { rec ->
+                    AssistChip(
+                        onClick = { onRecommendationClick(rec.target) },
+                        label = { Text(rec.title) },
+                        trailingIcon = {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    )
+                }
+            }
+        }
     }
 }
 
