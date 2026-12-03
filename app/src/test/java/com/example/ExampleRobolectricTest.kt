@@ -19,9 +19,68 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import com.example.data.models.TotpAlgorithm
+import com.example.features.authenticator.AuthenticatorScreen
+import com.example.ui.theme.VaultMintTheme
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ExampleRobolectricTest {
+
+    @get:Rule
+    val composeTestRule = createComposeRule()
+
+    @Test
+    fun `authenticator multi select move to folder does not crash`() {
+        val sampleAccounts = (1..20).map { idx ->
+            CachedAuthenticatorAccount(
+                id = "id-$idx",
+                title = "ChatGPT $idx",
+                accountName = "user$idx@example.com",
+                issuer = "ChatGPT",
+                isFavorite = false,
+                secretBase32 = "JBSWY3DPEHPK3PXP",
+                algorithm = TotpAlgorithm.SHA1,
+                digits = 6,
+                periodSeconds = 30,
+                folderName = ""
+            )
+        }
+        var movedArgs: Pair<Set<String>, String>? = null
+
+        composeTestRule.setContent {
+            VaultMintTheme {
+                AuthenticatorScreen(
+                    accounts = sampleAccounts,
+                    folders = listOf("ChatGPT", "GitHub", "Work"),
+                    onScanQr = {},
+                    onAddManualAccount = {},
+                    onAddFromUri = { _, _ -> },
+                    onCreateFolder = {},
+                    onMoveAccountsToFolder = { ids, target -> movedArgs = ids to target },
+                    onCopyCode = { _, _ -> },
+                    onOpenAccount = {}
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("totp_card_id-1").performTouchInput { longClick() }
+        composeTestRule.onNodeWithText("All").performClick()
+        composeTestRule.onNodeWithTag("auth_move_to_folder_button").performClick()
+        composeTestRule.onNodeWithText("ChatGPT").performClick()
+
+        assertTrue(movedArgs != null)
+        assertEquals(20, movedArgs!!.first.size)
+        assertEquals("ChatGPT", movedArgs!!.second)
+    }
 
     @Test
     fun `app name and allowBackup security flag are configured`() {

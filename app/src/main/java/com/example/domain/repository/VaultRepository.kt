@@ -32,6 +32,11 @@ interface VaultRepository {
         isFavorite: Boolean
     ): String
 
+    suspend fun moveAuthenticatorAccountsToFolder(
+        accountIds: Set<String>,
+        folderName: String
+    ): Int
+
     suspend fun toggleFavorite(id: String, isFavorite: Boolean)
     suspend fun deleteItem(id: String)
     suspend fun restoreItem(id: String)

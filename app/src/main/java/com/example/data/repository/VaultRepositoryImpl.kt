@@ -284,6 +284,40 @@ class VaultRepositoryImpl(
         itemId
     }
 
+    override suspend fun moveAuthenticatorAccountsToFolder(
+        accountIds: Set<String>,
+        folderName: String
+    ): Int = withContext(Dispatchers.IO) {
+        if (accountIds.isEmpty()) return@withContext 0
+        val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
+        val cleanFolder = folderName.trim()
+        val now = System.currentTimeMillis()
+        val dao = db.vaultItemDao()
+        val updatedEntities = ArrayList<VaultItemEntity>(accountIds.size)
+
+        for (id in accountIds) {
+            val existing = dao.getById(id) ?: continue
+            if (existing.deletedAt != null) continue
+            val decrypted = decryptEntity(existing)
+            val authPayload = decrypted.payload as? VaultSecretPayload.AuthenticatorAccount ?: continue
+            val updatedEntity = encryptToEntity(
+                id = existing.id,
+                payload = authPayload.copy(folderName = cleanFolder),
+                isFavorite = existing.isFavorite,
+                createdAt = existing.createdAt,
+                updatedAt = now
+            )
+            updatedEntities.add(updatedEntity)
+        }
+
+        if (updatedEntities.isNotEmpty()) {
+            db.withTransaction {
+                dao.upsertAll(updatedEntities)
+            }
+        }
+        updatedEntities.size
+    }
+
     override suspend fun toggleFavorite(id: String, isFavorite: Boolean) = withContext(Dispatchers.IO) {
         val db = activeDatabase ?: return@withContext
         db.vaultItemDao().updateFavorite(id, isFavorite, System.currentTimeMillis())
