@@ -1174,4 +1174,126 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("autofill_dialog_trust_browsers_button").performClick()
         composeTestRule.onNodeWithText("Trusted Browsers for Autofill").assertExists()
     }
+
+    @Test
+    fun `repository keeps sqlcipher dbKey non-zeroed across restore csv merge and unlock until lockVault`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.deleteDatabase(VaultRoomDatabase.DATABASE_NAME)
+        val prefs = com.example.data.local.VaultPreferencesStore(context)
+        val session = com.example.core.security.VaultSessionManager()
+        val bio = com.example.core.biometric.KeystoreBiometricManager(context)
+        val capturedDbKeys = mutableListOf<ByteArray>()
+
+        val repo = com.example.data.repository.VaultRepositoryImpl(
+            context = context,
+            preferencesStore = prefs,
+            sessionManager = session,
+            biometricManager = bio,
+            customOpenHelperFactoryProvider = { dbKey ->
+                capturedDbKeys.add(dbKey)
+                FrameworkSQLiteOpenHelperFactory()
+            }
+        )
+
+        val restoredItem = com.example.data.models.DecryptedVaultItem(
+            id = "restored-1",
+            category = VaultCategory.PASSWORD,
+            title = "Cutly",
+            subtitle = "owner@cutly.test",
+            isFavorite = true,
+            createdAt = 1_000L,
+            updatedAt = 2_000L,
+            payload = com.example.data.models.VaultSecretPayload.PasswordAccount(
+                serviceName = "Cutly",
+                email = "owner@cutly.test",
+                password = "CutlyPassword!99",
+                websiteUrl = "https://cutly.test"
+            )
+        )
+
+        try {
+            repo.initializeVaultWithItems("MasterPass!Offline1".toCharArray(), listOf(restoredItem))
+            assertEquals(1, capturedDbKeys.size)
+            val initKeyRef = capturedDbKeys.last()
+            assertTrue(
+                "Active SQLCipher dbKey must stay non-zeroed while vault is unlocked after restore",
+                initKeyRef.any { it != 0.toByte() }
+            )
+
+            // Import Chrome CSV into restored vault -> restored items + CSV items must both stay visible
+            val chromeCsv = "name,url,username,password,note\n" +
+                "GitHub,https://github.com,dev@example.test,GitPass!2026,Imported account\n"
+            val csvPreview = com.example.core.backup.CsvVaultImporter.parseCsv(chromeCsv, nowMillis = 10_000L)
+            val mergeResult = repo.mergeItems(csvPreview.items, updateIfNewerById = false)
+            assertEquals(1, mergeResult.addedCount)
+
+            assertTrue(
+                "Active SQLCipher dbKey must stay non-zeroed across CSV merge",
+                initKeyRef.any { it != 0.toByte() }
+            )
+
+            val combinedSummaries = repo.observeSummaries().first { it.size == 2 }
+            assertEquals(setOf("Cutly", "GitHub"), combinedSummaries.map { it.title }.toSet())
+
+            // Lock vault -> dbKey used during open session MUST now be zeroized
+            repo.lockVault()
+            assertTrue(
+                "SQLCipher dbKey must be zeroized on lockVault()",
+                initKeyRef.all { it == 0.toByte() }
+            )
+            assertEquals(0, repo.observeSummaries().first().size)
+
+            // Completely offline re-unlock -> new dbKey stays non-zeroed and ALL items (restored + CSV) return
+            assertTrue(repo.unlockWithMasterPassword("MasterPass!Offline1".toCharArray()))
+            assertEquals(2, capturedDbKeys.size)
+            val unlockedKeyRef = capturedDbKeys.last()
+            assertTrue(
+                "Re-unlocked SQLCipher dbKey must remain non-zeroed while session is active",
+                unlockedKeyRef.any { it != 0.toByte() }
+            )
+
+            val afterOfflineUnlock = repo.observeSummaries().first { it.size == 2 }
+            assertEquals(setOf("Cutly", "GitHub"), afterOfflineUnlock.map { it.title }.toSet())
+            val decryptedAfterUnlock = repo.getAllDecryptedItems()
+            assertEquals(2, decryptedAfterUnlock.size)
+
+            repo.lockVault()
+            assertTrue(unlockedKeyRef.all { it == 0.toByte() })
+        } finally {
+            repo.lockVault()
+            context.deleteDatabase(VaultRoomDatabase.DATABASE_NAME)
+        }
+    }
+
+    @Test
+    fun `preferences store batch trusts valid browser certs and ignores invalid bindings`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = com.example.data.local.VaultPreferencesStore(context)
+        val chromeCert = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        val firefoxCert = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+
+        prefs.setTrustedBrowserCertsBatch(
+            bindings = listOf(
+                "com.android.chrome" to chromeCert,
+                "org.mozilla.firefox" to firefoxCert,
+                "com.invalid.short" to "1234",
+                "" to chromeCert
+            ),
+            trusted = true
+        )
+
+        val stored = prefs.getTrustedBrowserCerts()
+        assertTrue(stored.contains("com.android.chrome|${chromeCert.lowercase()}"))
+        assertTrue(stored.contains("org.mozilla.firefox|${firefoxCert.lowercase()}"))
+        assertFalse(stored.any { it.startsWith("com.invalid.short") })
+
+        prefs.setTrustedBrowserCertsBatch(
+            bindings = listOf("com.android.chrome" to chromeCert),
+            trusted = false
+        )
+        val afterRemove = prefs.getTrustedBrowserCerts()
+        assertFalse(afterRemove.contains("com.android.chrome|${chromeCert.lowercase()}"))
+        assertTrue(afterRemove.contains("org.mozilla.firefox|${firefoxCert.lowercase()}"))
+    }
 }
+

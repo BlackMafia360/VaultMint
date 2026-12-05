@@ -48,10 +48,12 @@ class VaultMintApplication : Application(), DefaultLifecycleObserver {
 
         appScope.launch {
             val initialized = container.vaultRepository.isVaultInitialized()
-            if (!initialized) {
-                container.sessionManager.setUninitialized()
-            } else {
-                container.sessionManager.setLocked()
+            if (!container.sessionManager.isUnlocked()) {
+                if (!initialized) {
+                    container.sessionManager.setUninitialized()
+                } else {
+                    container.sessionManager.setLocked()
+                }
             }
             container.preferencesStore.securityPreferences.collect { prefs ->
                 container.sessionManager.updatePolicy(

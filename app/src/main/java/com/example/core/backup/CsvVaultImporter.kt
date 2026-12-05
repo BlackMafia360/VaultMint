@@ -9,6 +9,10 @@ import com.example.domain.repository.category
 import com.example.domain.repository.nonSecretDisplayMetadata
 import com.example.features.authenticator.Base32Codec
 import com.example.features.authenticator.OtpAuthUriParser
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.UUID
@@ -79,7 +83,20 @@ object CsvVaultImporter {
         }
 
         rejectIfBinary(bytes)
-        return String(bytes, StandardCharsets.UTF_8)
+        return decodeUtf8OrWindows1252(bytes)
+    }
+
+    private fun decodeUtf8OrWindows1252(bytes: ByteArray): String {
+        return try {
+            val decoder = StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            decoder.decode(ByteBuffer.wrap(bytes)).toString()
+        } catch (_: CharacterCodingException) {
+            val fallbackCharset = runCatching { Charset.forName("windows-1252") }
+                .getOrDefault(StandardCharsets.ISO_8859_1)
+            String(bytes, fallbackCharset)
+        }
     }
 
     private fun rejectIfBinary(bytes: ByteArray) {

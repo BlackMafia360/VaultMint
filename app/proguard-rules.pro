@@ -14,12 +14,21 @@
 -keepclasseswithmembers class com.example.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep @kotlinx.serialization.Serializable class com.example.** { *; }
+-keep class com.example.data.models.** { *; }
+-keep class com.example.core.crypto.** { *; }
+-keep class com.example.core.backup.** { *; }
 
 # Room & SQLCipher
 -keep class net.zetetic.** { *; }
 -dontwarn net.zetetic.**
--keep class * extends androidx.room.RoomDatabase
--keep @androidx.room.Entity class *
+-keep class * extends androidx.room.RoomDatabase {
+    <init>(...);
+    *;
+}
+-keep @androidx.room.Entity class * { *; }
+-keep @androidx.room.Dao interface * { *; }
+-keep class com.example.core.database.** { *; }
 -dontwarn androidx.room.paging.**
 
 # Retrofit & Moshi (Google Drive REST client)

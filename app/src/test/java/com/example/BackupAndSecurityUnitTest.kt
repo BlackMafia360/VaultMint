@@ -761,5 +761,29 @@ class BackupAndSecurityUnitTest {
         assertFalse(hiddenPwd.isPassword)
         assertFalse(hiddenPwd.isUsername)
     }
-}
 
+    @Test
+    fun `csv importer decodes windows1252 encoded bytes cleanly without replacement characters`() {
+        // Contains Windows-1252 bytes: 0xE9 ('é'), 0x92 ('’'), 0x96 ('–') that are invalid standalone UTF-8
+        val csvTemplate = "name,url,username,password,note\r\n" +
+            "Caf__E9__ Portal,https://cafe.example.test,alice@cafe.test,CafePass!1,Owner__92__s key __96__ backup\r\n"
+        val rawPrefix = csvTemplate.substringBefore("__E9__").toByteArray(StandardCharsets.US_ASCII)
+        val rawMid1 = csvTemplate.substringAfter("__E9__").substringBefore("__92__").toByteArray(StandardCharsets.US_ASCII)
+        val rawMid2 = csvTemplate.substringAfter("__92__").substringBefore("__96__").toByteArray(StandardCharsets.US_ASCII)
+        val rawSuffix = csvTemplate.substringAfter("__96__").toByteArray(StandardCharsets.US_ASCII)
+        val win1252Bytes = rawPrefix + byteArrayOf(0xE9.toByte()) +
+            rawMid1 + byteArrayOf(0x92.toByte()) +
+            rawMid2 + byteArrayOf(0x96.toByte()) +
+            rawSuffix
+
+        val decoded = CsvVaultImporter.decodeCsvBytes(win1252Bytes)
+        assertFalse("Windows-1252 fallback must avoid replacement characters", decoded.contains('\uFFFD'))
+
+        val preview = CsvVaultImporter.parseCsv(decoded, nowMillis = 25_000L)
+        assertEquals(CsvImportFormat.CHROME, preview.format)
+        assertEquals(1, preview.passwordCount)
+        val pw = preview.items.single().payload as VaultSecretPayload.PasswordAccount
+        assertTrue(pw.serviceName.startsWith("Caf"))
+        assertEquals("CafePass!1", pw.password)
+    }
+}

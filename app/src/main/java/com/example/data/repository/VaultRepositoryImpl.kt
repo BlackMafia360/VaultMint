@@ -22,12 +22,15 @@ import com.example.data.models.VaultSecretPayload
 import com.example.domain.repository.VaultRepository
 import com.example.domain.repository.category
 import com.example.domain.repository.nonSecretDisplayMetadata
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
@@ -60,6 +63,9 @@ class VaultRepositoryImpl(
     @Volatile
     private var activeDatabase: VaultRoomDatabase? = null
 
+    private var activeDbKey: ByteArray? = null
+    private val activeDatabaseFlow = MutableStateFlow<VaultRoomDatabase?>(null)
+
     override suspend fun isVaultInitialized(): Boolean = withContext(Dispatchers.IO) {
         val meta = preferencesStore.getCryptoMetadata()
         meta.initialized && meta.kdfParams != null && meta.wrappedDek != null && meta.wrappedDbKey != null
@@ -86,6 +92,8 @@ class VaultRepositoryImpl(
             val bootCount = biometricManager.currentBootCount()
 
             withContext(Dispatchers.IO) {
+                openDatabase(dbKey, resetExistingFile = true)
+                activeDatabase?.vaultItemDao()?.countAll()
                 preferencesStore.saveVaultCryptoMetadata(
                     kdfParams = kdfParams,
                     wrappedDek = wrappedDek,
@@ -93,10 +101,13 @@ class VaultRepositoryImpl(
                     bootCount = bootCount
                 )
                 preferencesStore.resetFailedUnlockState()
-                openDatabase(dbKey)
-                activeDatabase?.vaultItemDao()?.countAll()
             }
             sessionManager.openSession(dek, dbKey)
+        } catch (t: Throwable) {
+            withContext(Dispatchers.IO) {
+                closeDatabaseLocked()
+            }
+            throw t
         } finally {
             VaultCryptoEngine.zeroize(dek, dbKey)
             VaultCryptoEngine.zeroizeChars(masterPassword)
@@ -131,7 +142,7 @@ class VaultRepositoryImpl(
             }
 
             withContext(Dispatchers.IO) {
-                openDatabase(dbKey)
+                openDatabase(dbKey, resetExistingFile = true)
                 val db = activeDatabase ?: throw IllegalStateException("Failed to open encrypted vault database")
                 db.withTransaction {
                     db.vaultItemDao().deleteAll()
@@ -344,10 +355,10 @@ class VaultRepositoryImpl(
 
     override fun lockVault() {
         sessionManager.lock()
+        activeDatabaseFlow.value = null
         if (dbMutex.tryLock()) {
             try {
-                activeDatabase?.let { runCatching { it.close() } }
-                activeDatabase = null
+                closeAndWipeDatabaseLocked()
             } finally {
                 dbMutex.unlock()
             }
@@ -355,8 +366,7 @@ class VaultRepositoryImpl(
             closeScope.launch {
                 dbMutex.withLock {
                     if (!sessionManager.isUnlocked()) {
-                        activeDatabase?.let { runCatching { it.close() } }
-                        activeDatabase = null
+                        closeAndWipeDatabaseLocked()
                     }
                 }
             }
@@ -365,17 +375,24 @@ class VaultRepositoryImpl(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun observeSummaries(): Flow<List<VaultItemSummary>> {
-        return sessionManager.lockState.flatMapLatest { state ->
-            val db = activeDatabase
+        return combine(
+            sessionManager.lockState,
+            sessionManager.unlockEpoch,
+            activeDatabaseFlow
+        ) { state, _, db ->
+            state to db
+        }.flatMapLatest { (state, db) ->
             if (state != VaultLockState.UNLOCKED || db == null) {
                 flowOf(emptyList())
             } else {
                 db.vaultItemDao().observeAll()
                     .map { entities ->
-                        entities.map { entity ->
+                        entities.mapNotNull { entity ->
+                            val category = runCatching { VaultCategory.valueOf(entity.category) }
+                                .getOrNull() ?: return@mapNotNull null
                             VaultItemSummary(
                                 id = entity.id,
-                                category = VaultCategory.valueOf(entity.category),
+                                category = category,
                                 title = entity.title,
                                 subtitle = entity.subtitleIndex,
                                 isFavorite = entity.isFavorite,
@@ -384,7 +401,12 @@ class VaultRepositoryImpl(
                             )
                         }
                     }
-                    .catch { emit(emptyList()) }
+                    .catch { throwable ->
+                        if (sessionManager.isUnlocked() && db.isOpen) {
+                            Log.e("VaultRepository", "Error observing vault summaries", throwable)
+                        }
+                        emit(emptyList())
+                    }
                     .flowOn(Dispatchers.Default)
             }
         }
@@ -392,17 +414,24 @@ class VaultRepositoryImpl(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun observeTrashSummaries(): Flow<List<VaultItemSummary>> {
-        return sessionManager.lockState.flatMapLatest { state ->
-            val db = activeDatabase
+        return combine(
+            sessionManager.lockState,
+            sessionManager.unlockEpoch,
+            activeDatabaseFlow
+        ) { state, _, db ->
+            state to db
+        }.flatMapLatest { (state, db) ->
             if (state != VaultLockState.UNLOCKED || db == null) {
                 flowOf(emptyList())
             } else {
                 db.vaultItemDao().observeDeleted()
                     .map { entities ->
-                        entities.map { entity ->
+                        entities.mapNotNull { entity ->
+                            val category = runCatching { VaultCategory.valueOf(entity.category) }
+                                .getOrNull() ?: return@mapNotNull null
                             VaultItemSummary(
                                 id = entity.id,
-                                category = VaultCategory.valueOf(entity.category),
+                                category = category,
                                 title = entity.title,
                                 subtitle = entity.subtitleIndex,
                                 isFavorite = entity.isFavorite,
@@ -412,7 +441,12 @@ class VaultRepositoryImpl(
                             )
                         }
                     }
-                    .catch { emit(emptyList()) }
+                    .catch { throwable ->
+                        if (sessionManager.isUnlocked() && db.isOpen) {
+                            Log.e("VaultRepository", "Error observing trash summaries", throwable)
+                        }
+                        emit(emptyList())
+                    }
                     .flowOn(Dispatchers.Default)
             }
         }
@@ -444,7 +478,10 @@ class VaultRepositoryImpl(
         dbMutex.withLock {
             if (!sessionManager.isUnlocked()) return@withLock emptyList()
             val db = activeDatabase ?: return@withLock emptyList()
-            db.vaultItemDao().getAllOnce().map { decryptEntity(it) }
+            db.vaultItemDao().getAllOnce().mapNotNull { entity ->
+                if (!sessionManager.isUnlocked()) null
+                else runCatching { decryptEntity(entity) }.getOrNull()
+            }
         }
     }
 
@@ -612,7 +649,10 @@ class VaultRepositoryImpl(
         dbMutex.withLock {
             val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
             val dao = db.vaultItemDao()
-            val existingActive = dao.getAllOnce().map { decryptEntity(it) }
+            val existingActive = dao.getAllOnce().mapNotNull { entity ->
+                if (!sessionManager.isUnlocked()) null
+                else runCatching { decryptEntity(entity) }.getOrNull()
+            }
             val existingById = existingActive.associateBy { it.id }
             val knownFingerprints = existingActive.mapTo(HashSet()) { itemFingerprint(it) }
 
@@ -763,24 +803,47 @@ class VaultRepositoryImpl(
         }
     }
 
-    private suspend fun openDatabase(dbKey: ByteArray) {
+    private suspend fun openDatabase(
+        dbKey: ByteArray,
+        resetExistingFile: Boolean = false
+    ) {
         dbMutex.withLock {
-            activeDatabase?.let { runCatching { it.close() } }
-            activeDatabase = null
-            val factory = customOpenHelperFactoryProvider?.invoke(dbKey)
-            activeDatabase = VaultRoomDatabase.openEncrypted(
-                context = context,
-                passphraseBytes = dbKey,
-                customFactory = factory
-            )
+            closeAndWipeDatabaseLocked()
+            if (resetExistingFile) {
+                runCatching { context.deleteDatabase(VaultRoomDatabase.DATABASE_NAME) }
+            }
+            val ownedKey = dbKey.copyOf()
+            try {
+                val factory = customOpenHelperFactoryProvider?.invoke(ownedKey)
+                val opened = VaultRoomDatabase.openEncrypted(
+                    context = context,
+                    passphraseBytes = ownedKey,
+                    customFactory = factory
+                )
+                activeDbKey = ownedKey
+                activeDatabase = opened
+                activeDatabaseFlow.value = opened
+            } catch (t: Throwable) {
+                VaultCryptoEngine.zeroize(ownedKey)
+                throw t
+            }
         }
     }
 
     private suspend fun closeDatabaseLocked() {
         dbMutex.withLock {
-            activeDatabase?.let { runCatching { it.close() } }
-            activeDatabase = null
+            closeAndWipeDatabaseLocked()
         }
+    }
+
+    private fun closeAndWipeDatabaseLocked() {
+        val dbToClose = activeDatabase
+        val keyToWipe = activeDbKey
+        activeDatabaseFlow.value = null
+        activeDatabase = null
+        activeDbKey = null
+        dbToClose?.let { runCatching { it.close() } }
+        VaultCryptoEngine.zeroize(keyToWipe)
     }
 
     companion object {

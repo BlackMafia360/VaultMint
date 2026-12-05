@@ -450,6 +450,7 @@ private fun UnlockedVaultShell(
                             trustedBrowserCerts = trustedBrowserCerts,
                             linkedAutofillCount = linkedCount,
                             onSetTrustedBrowserCert = viewModel::setTrustedBrowserCert,
+                            onApproveInstalledBrowsers = viewModel::trustAllInstalledBrowsers,
                             verifyMasterPassword = viewModel::verifyMasterPassword,
                             getRemainingLockoutMillis = viewModel::getRemainingUnlockLockoutMillis,
                             onOpenTrash = { navController.navigate(TrashRoute) },

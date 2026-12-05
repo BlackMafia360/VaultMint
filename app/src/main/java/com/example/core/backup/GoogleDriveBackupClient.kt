@@ -42,6 +42,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
 @JsonClass(generateAdapter = true)
@@ -111,7 +112,12 @@ class GoogleDriveBackupClient(private val context: Context) {
         .addLast(KotlinJsonAdapterFactory())
         .build()
 
-    private val okHttp = OkHttpClient.Builder().build()
+    private val okHttp = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(20, TimeUnit.SECONDS)
+        .build()
 
     private val api: GoogleDriveRestApi = Retrofit.Builder()
         .baseUrl("https://www.googleapis.com/")

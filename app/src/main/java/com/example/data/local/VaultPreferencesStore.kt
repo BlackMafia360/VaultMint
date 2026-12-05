@@ -154,6 +154,18 @@ class VaultPreferencesStore(private val context: Context) {
         }
     }
 
+    suspend fun setTrustedBrowserCertsBatch(bindings: Collection<Pair<String, String>>, trusted: Boolean) {
+        val validBindings = bindings.mapNotNull { (pkg, certSha256) ->
+            val normHex = certSha256.replace(":", "").trim().lowercase(java.util.Locale.US)
+            if (pkg.isBlank() || normHex.length != 64) null else "${pkg.trim()}|$normHex"
+        }.toSet()
+        if (validBindings.isEmpty()) return
+        context.vaultDataStore.edit { prefs ->
+            val current = prefs[Keys.TRUSTED_BROWSER_CERTS].orEmpty()
+            prefs[Keys.TRUSTED_BROWSER_CERTS] = if (trusted) current + validBindings else current - validBindings
+        }
+    }
+
     val linkedAppBindings: Flow<Map<String, Set<String>>> = context.vaultDataStore.data.map { prefs ->
         decodeBindingMap(prefs[Keys.LINKED_APP_BINDINGS_JSON])
     }

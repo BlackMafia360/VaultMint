@@ -90,6 +90,7 @@ import com.example.data.models.ClipboardTimeout
 import com.example.data.models.ThemeMode
 import com.example.data.models.VaultBackupStatus
 import com.example.features.autofill.BrowserTrustAllowlist
+import com.example.features.autofill.InstalledBrowserCertInfo
 import com.example.ui.components.CsvImportConfirmationDialog
 import com.example.ui.components.CsvImportErrorDialog
 import com.example.ui.components.MasterPasswordPromptDialog
@@ -146,6 +147,7 @@ fun SettingsScreen(
     trustedBrowserCerts: Set<String> = emptySet(),
     linkedAutofillCount: Int = 0,
     onSetTrustedBrowserCert: (String, String, Boolean) -> Unit = { _, _, _ -> },
+    onApproveInstalledBrowsers: ((List<InstalledBrowserCertInfo>) -> Unit)? = null,
     verifyMasterPassword: suspend (String) -> Boolean = { false },
     getRemainingLockoutMillis: suspend () -> Long = { 0L },
     onOpenTrash: () -> Unit = {},
@@ -182,9 +184,20 @@ fun SettingsScreen(
         BrowserTrustAllowlist.inspectInstalledKnownBrowsers(context, trustedBrowserCerts)
     }
     val trustedInstalledBrowserCount = installedBrowsers.count { it.isPinnedInBuild || it.isUserTrusted }
+    val untrustedInstalledBrowsers = installedBrowsers.filter { !it.isPinnedInBuild && !it.isUserTrusted }
     val hasUntrustedBrowserWarning = isAutofillEnabled &&
         installedBrowsers.isNotEmpty() &&
         trustedInstalledBrowserCount == 0
+    val approveAllInstalled: () -> Unit = {
+        val handler = onApproveInstalledBrowsers
+        if (handler != null) {
+            handler(installedBrowsers)
+        } else {
+            untrustedInstalledBrowsers.forEach { info ->
+                onSetTrustedBrowserCert(info.packageName, info.certSha256, true)
+            }
+        }
+    }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         browserRefreshTick++
@@ -544,10 +557,22 @@ fun SettingsScreen(
                 ) {
                     item {
                         Text(
-                            "VaultMint only shares website domain suggestions with browsers whose signing certificate is pinned or explicitly approved by you.",
+                            "VaultMint works across Chrome, Firefox, Brave, Edge, Samsung Internet, Opera, Vivaldi, DuckDuckGo, and native apps. For security, VaultMint checks each browser's signing certificate before filling website passwords.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                    if (untrustedInstalledBrowsers.isNotEmpty()) {
+                        item {
+                            Button(
+                                onClick = approveAllInstalled,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("approve_all_installed_browsers_dialog_button")
+                            ) {
+                                Text("Approve All Installed (${untrustedInstalledBrowsers.size})")
+                            }
+                        }
                     }
                     if (installedBrowsers.isEmpty()) {
                         item {
@@ -657,13 +682,23 @@ fun SettingsScreen(
                         }
                     }
                     Text(
-                        "3. Google Chrome Setup: Open Chrome ⋮ → Settings → Autofill services and select \"Autofill using another service\" so Chrome sends login fields to VaultMint instead of Google Password Manager.",
+                        "3. Browsers Supported: Works with Chrome, Firefox, Brave, Edge, Samsung Internet, Opera, Vivaldi, and DuckDuckGo. Other browsers usually work immediately after Step 2; only Chrome asks for Chrome ⋮ → Settings → Autofill services → \"Autofill using another service\".",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Text(
-                        "4. Website URL Match: Open your saved password entry and make sure Website URL includes the domain (e.g., https://cutt.ly).",
+                        "4. Native Apps & Site URLs: Saved password entries should include Website URL (e.g., https://cutt.ly). In native Android apps, tap \"Search VaultMint\" once to link the app securely.",
                         style = MaterialTheme.typography.bodySmall
                     )
+                    if (untrustedInstalledBrowsers.isNotEmpty()) {
+                        Button(
+                            onClick = approveAllInstalled,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("autofill_dialog_approve_all_button")
+                        ) {
+                            Text("Approve Installed Browsers (${untrustedInstalledBrowsers.size})")
+                        }
+                    }
                     FilledTonalButton(
                         onClick = {
                             showAutofillSetupDialog = false
@@ -1291,7 +1326,7 @@ fun SettingsScreen(
                         ) {
                             Column(
                                 modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1303,16 +1338,29 @@ fun SettingsScreen(
                                         tint = MaterialTheme.colorScheme.error
                                     )
                                     Text(
-                                        text = "No browser is approved yet. Approve Chrome or your browser in Trusted Browsers below so website logins auto-match.",
+                                        text = "Tap once below to approve your installed browsers so website logins auto-match safely.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onErrorContainer
                                     )
                                 }
-                                TextButton(
-                                    onClick = { showTrustedBrowsersDialog = true },
-                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Approve Browsers")
+                                    Button(
+                                        onClick = approveAllInstalled,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("approve_all_browsers_banner_button")
+                                    ) {
+                                        Text("Approve All (${untrustedInstalledBrowsers.size})")
+                                    }
+                                    TextButton(
+                                        onClick = { showTrustedBrowsersDialog = true }
+                                    ) {
+                                        Text("Choose")
+                                    }
                                 }
                             }
                         }

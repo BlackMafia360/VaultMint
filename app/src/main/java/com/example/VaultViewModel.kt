@@ -34,6 +34,7 @@ import com.example.data.models.VaultCategory
 import com.example.data.models.VaultItemSummary
 import com.example.data.models.VaultSecretPayload
 import com.example.features.authenticator.OtpAuthUriParser
+import com.example.features.autofill.InstalledBrowserCertInfo
 import com.example.features.generator.PasswordGenerator
 import com.example.features.generator.PasswordStrengthLabel
 import kotlinx.coroutines.Dispatchers
@@ -258,8 +259,9 @@ class VaultViewModel(
 
     val authenticatorAccounts: StateFlow<List<CachedAuthenticatorAccount>> = combine(
         authenticatorSummaries,
-        lockState
-    ) { _, state ->
+        lockState,
+        unlockEpoch
+    ) { _, state, _ ->
         if (state != VaultLockState.UNLOCKED) return@combine emptyList()
         runCatching {
             container.vaultRepository.getDecryptedItemsByCategory(VaultCategory.AUTHENTICATOR)
@@ -278,7 +280,10 @@ class VaultViewModel(
                         folderName = payload.folderName.trim()
                     )
                 }
-        }.getOrDefault(emptyList())
+        }.getOrElse { err ->
+            android.util.Log.e("VaultViewModel", "Failed loading authenticator accounts", err)
+            emptyList()
+        }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val authFolders: StateFlow<List<String>> = combine(
@@ -299,8 +304,9 @@ class VaultViewModel(
 
     private val cachedPasswordSnapshots: StateFlow<List<CachedPasswordSnapshot>> = combine(
         passwordSummaries,
-        lockState
-    ) { _, state ->
+        lockState,
+        unlockEpoch
+    ) { _, state, _ ->
         if (state != VaultLockState.UNLOCKED) return@combine emptyList()
         runCatching {
             container.vaultRepository.getDecryptedItemsByCategory(VaultCategory.PASSWORD)
@@ -313,7 +319,10 @@ class VaultViewModel(
                         password = payload.password
                     )
                 }
-        }.getOrDefault(emptyList())
+        }.getOrElse { err ->
+            android.util.Log.e("VaultViewModel", "Failed loading password snapshots", err)
+            emptyList()
+        }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val passwordHealth: StateFlow<VaultPasswordHealth> = cachedPasswordSnapshots
@@ -506,6 +515,24 @@ class VaultViewModel(
             } else {
                 "Removed Autofill trust for $packageName."
             }
+        }
+    }
+
+    fun trustAllInstalledBrowsers(browsers: List<InstalledBrowserCertInfo>) {
+        recordActivity()
+        val toApprove = browsers.filter { !it.isPinnedInBuild && !it.isUserTrusted }
+        if (toApprove.isEmpty()) {
+            _statusMessage.value = "All installed known browsers are already approved for Autofill."
+            return
+        }
+        viewModelScope.launch {
+            container.preferencesStore.setTrustedBrowserCertsBatch(
+                bindings = toApprove.map { it.packageName to it.certSha256 },
+                trusted = true
+            )
+            _statusMessage.value = "Approved ${toApprove.size} browser(s) for Autofill: ${
+                toApprove.joinToString(", ") { it.appLabel }
+            }."
         }
     }
 
@@ -1033,6 +1060,7 @@ class VaultViewModel(
 
     fun confirmPendingRestore(merge: Boolean = true) {
         val preview = _pendingRestore.value?.preview ?: return
+        recordActivity()
         _isBusy.value = true
         viewModelScope.launch {
             try {
@@ -1041,6 +1069,7 @@ class VaultViewModel(
                         items = preview.items,
                         updateIfNewerById = true
                     )
+                    recordActivity()
                     registerImportedAuthFolders(preview.items)
                     container.preferencesStore.updateLastRestoreInfo(
                         timestamp = System.currentTimeMillis(),
@@ -1077,6 +1106,7 @@ class VaultViewModel(
     }
 
     fun prepareCsvImportFromUri(uri: Uri) {
+        recordActivity()
         _isBusy.value = true
         viewModelScope.launch {
             var resolvedName = "Selected file"
@@ -1132,6 +1162,7 @@ class VaultViewModel(
         if (_isBusy.value) return
         val pending = _pendingCsvImport.value ?: return
         val preview = pending.preview ?: return
+        recordActivity()
         _isBusy.value = true
         viewModelScope.launch {
             try {
@@ -1139,6 +1170,7 @@ class VaultViewModel(
                     items = preview.items,
                     updateIfNewerById = false
                 )
+                recordActivity()
                 registerImportedAuthFolders(preview.items)
                 if (result.addedCount > 0) {
                     // Clear active vault filters so newly imported items are immediately visible
