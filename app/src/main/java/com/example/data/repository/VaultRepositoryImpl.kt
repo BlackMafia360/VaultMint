@@ -103,6 +103,62 @@ class VaultRepositoryImpl(
         }
     }
 
+    override suspend fun initializeVaultWithItems(
+        masterPassword: CharArray,
+        items: List<DecryptedVaultItem>
+    ) = withContext(Dispatchers.Default) {
+        val dek = VaultCryptoEngine.generateRandomBytes(VaultCryptoEngine.AES_KEY_BYTES)
+        val dbKey = VaultCryptoEngine.generateRandomBytes(VaultCryptoEngine.AES_KEY_BYTES)
+        val kdfParams = VaultCryptoEngine.createKdfParams()
+
+        try {
+            val wrappedDek = VaultCryptoEngine.wrapKeyWithMasterPassword(dek, masterPassword, kdfParams)
+            val wrappedDbKey = VaultCryptoEngine.encryptAesGcm(
+                plaintext = dbKey,
+                key = dek,
+                associatedData = DB_KEY_AAD
+            )
+            val bootCount = biometricManager.currentBootCount()
+            val entities = items.map { item ->
+                encryptToEntity(
+                    id = item.id,
+                    payload = item.payload,
+                    isFavorite = item.isFavorite,
+                    createdAt = item.createdAt,
+                    updatedAt = item.updatedAt,
+                    explicitDek = dek
+                )
+            }
+
+            withContext(Dispatchers.IO) {
+                openDatabase(dbKey)
+                val db = activeDatabase ?: throw IllegalStateException("Failed to open encrypted vault database")
+                db.withTransaction {
+                    db.vaultItemDao().deleteAll()
+                    if (entities.isNotEmpty()) {
+                        db.vaultItemDao().upsertAll(entities)
+                    }
+                }
+                preferencesStore.saveVaultCryptoMetadata(
+                    kdfParams = kdfParams,
+                    wrappedDek = wrappedDek,
+                    wrappedDbKey = wrappedDbKey,
+                    bootCount = bootCount
+                )
+                preferencesStore.resetFailedUnlockState()
+            }
+            sessionManager.openSession(dek, dbKey)
+        } catch (t: Throwable) {
+            withContext(Dispatchers.IO) {
+                closeDatabaseLocked()
+            }
+            throw t
+        } finally {
+            VaultCryptoEngine.zeroize(dek, dbKey)
+            VaultCryptoEngine.zeroizeChars(masterPassword)
+        }
+    }
+
     override suspend fun getRemainingUnlockLockoutMillis(): Long = withContext(Dispatchers.IO) {
         val state = preferencesStore.getFailedUnlockState()
         computeRemainingLockoutMillis(state)
@@ -646,15 +702,20 @@ class VaultRepositoryImpl(
         payload: VaultSecretPayload,
         isFavorite: Boolean,
         createdAt: Long,
-        updatedAt: Long
+        updatedAt: Long,
+        explicitDek: ByteArray? = null
     ): VaultItemEntity {
         val category = payload.category()
         val (title, subtitle) = payload.nonSecretDisplayMetadata()
         val aad = "$id:${category.name}".toByteArray(StandardCharsets.UTF_8)
         val plaintext = json.encodeToString(payload).toByteArray(StandardCharsets.UTF_8)
         val blob = try {
-            sessionManager.withDek { dek ->
-                VaultCryptoEngine.encryptAesGcm(plaintext, dek, aad)
+            if (explicitDek != null) {
+                VaultCryptoEngine.encryptAesGcm(plaintext, explicitDek, aad)
+            } else {
+                sessionManager.withDek { dek ->
+                    VaultCryptoEngine.encryptAesGcm(plaintext, dek, aad)
+                }
             }
         } finally {
             VaultCryptoEngine.zeroize(plaintext)

@@ -17,6 +17,7 @@ import com.example.core.backup.DriveBackupWorker
 import com.example.core.backup.ParsedBackupPreview
 import com.example.core.biometric.BiometricCapability
 import com.example.core.biometric.BiometricCryptoResult
+import com.example.core.crypto.VaultCryptoEngine
 import com.example.core.security.MasterPasswordPolicy
 import com.example.core.security.VaultLockState
 import com.example.data.local.AppSecurityPreferences
@@ -181,6 +182,17 @@ class VaultViewModel(
     val pendingCsvImport: StateFlow<PendingCsvImportState?> = _pendingCsvImport.asStateFlow()
 
     private var lastDriveAccessToken: String? = null
+    private var pendingOnboardingMasterPassword: CharArray? = null
+
+    private fun clearPendingOnboardingPassword() {
+        pendingOnboardingMasterPassword?.let { VaultCryptoEngine.zeroizeChars(it) }
+        pendingOnboardingMasterPassword = null
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        clearPendingOnboardingPassword()
+    }
 
     val allSummaries: StateFlow<List<VaultItemSummary>> =
         container.vaultRepository.observeSummaries()
@@ -902,6 +914,7 @@ class VaultViewModel(
     }
 
     fun prepareRestoreFromUri(uri: Uri) {
+        clearPendingOnboardingPassword()
         viewModelScope.launch {
             try {
                 val bytes = withContext(Dispatchers.IO) {
@@ -937,9 +950,10 @@ class VaultViewModel(
         val current = _pendingRestore.value ?: return
         _isBusy.value = true
         viewModelScope.launch {
+            val pwChars = masterPassword.toCharArray()
             try {
                 val preview = withContext(Dispatchers.Default) {
-                    BackupPackageManager.decryptAndVerifyBackup(current.rawBytes, masterPassword.toCharArray())
+                    BackupPackageManager.decryptAndVerifyBackup(current.rawBytes, pwChars)
                 }
                 _pendingRestore.value = current.copy(preview = preview, error = null)
             } catch (_: Exception) {
@@ -947,6 +961,62 @@ class VaultViewModel(
                     error = "Decryption failed. Check your Master Password or file integrity."
                 )
             } finally {
+                VaultCryptoEngine.zeroizeChars(pwChars)
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun decryptPendingRestoreForOnboarding(masterPassword: String) {
+        val current = _pendingRestore.value ?: return
+        clearPendingOnboardingPassword()
+        _isBusy.value = true
+        viewModelScope.launch {
+            val pwChars = masterPassword.toCharArray()
+            try {
+                val preview = withContext(Dispatchers.Default) {
+                    BackupPackageManager.decryptAndVerifyBackup(current.rawBytes, pwChars)
+                }
+                pendingOnboardingMasterPassword = masterPassword.toCharArray()
+                _pendingRestore.value = current.copy(preview = preview, error = null)
+            } catch (_: Exception) {
+                clearPendingOnboardingPassword()
+                _pendingRestore.value = current.copy(
+                    error = "Decryption failed. Check your backup Master Password or file integrity."
+                )
+            } finally {
+                VaultCryptoEngine.zeroizeChars(pwChars)
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun confirmOnboardingRestore() {
+        val preview = _pendingRestore.value?.preview ?: return
+        val pwChars = pendingOnboardingMasterPassword ?: return
+        pendingOnboardingMasterPassword = null
+        _isBusy.value = true
+        viewModelScope.launch {
+            try {
+                container.vaultRepository.initializeVaultWithItems(
+                    masterPassword = pwChars,
+                    items = preview.items
+                )
+                registerImportedAuthFolders(preview.items)
+                container.preferencesStore.updateLastRestoreInfo(
+                    timestamp = System.currentTimeMillis(),
+                    itemCount = preview.items.size
+                )
+                _requiresPostRebootMasterPassword.value = false
+                _authError.value = null
+                _pendingRestore.value = null
+                _statusMessage.value =
+                    "Vault created & restored • ${preview.items.size} items unlocked with your backup Master Password."
+            } catch (e: Exception) {
+                _pendingRestore.value = null
+                _statusMessage.value = e.localizedMessage ?: "Failed to restore vault from backup."
+            } finally {
+                VaultCryptoEngine.zeroizeChars(pwChars)
                 _isBusy.value = false
             }
         }
@@ -993,6 +1063,7 @@ class VaultViewModel(
     }
 
     fun cancelPendingRestore() {
+        clearPendingOnboardingPassword()
         _pendingRestore.value = null
     }
 
@@ -1140,6 +1211,28 @@ class VaultViewModel(
                 }
                 is DriveAuthOutcome.NeedsUserConsent -> Unit
             }
+        }
+    }
+
+    fun handleOnboardingDriveConsentResult(
+        data: Intent?,
+        activity: Activity? = null,
+        onNeedsConsent: (IntentSenderRequest) -> Unit = {}
+    ) {
+        val outcome = container.driveBackupClient.parseAuthorizationResult(data)
+        when (outcome) {
+            is DriveAuthOutcome.Authorized -> {
+                lastDriveAccessToken = outcome.accessToken
+                restoreLatestDriveBackup(
+                    activity = activity,
+                    onNeedsConsent = onNeedsConsent,
+                    connectDriveAccount = true
+                )
+            }
+            is DriveAuthOutcome.Failed -> {
+                _statusMessage.value = outcome.message
+            }
+            is DriveAuthOutcome.NeedsUserConsent -> Unit
         }
     }
 
@@ -1302,8 +1395,10 @@ class VaultViewModel(
 
     fun restoreLatestDriveBackup(
         activity: Activity? = null,
-        onNeedsConsent: (IntentSenderRequest) -> Unit = {}
+        onNeedsConsent: (IntentSenderRequest) -> Unit = {},
+        connectDriveAccount: Boolean = false
     ) {
+        clearPendingOnboardingPassword()
         _isBusy.value = true
         viewModelScope.launch {
             try {
@@ -1350,6 +1445,11 @@ class VaultViewModel(
                             return@launch
                         }
                     }
+                }
+
+                if (connectDriveAccount) {
+                    val email = container.driveBackupClient.fetchUserEmail(token!!) ?: "Google Account"
+                    container.preferencesStore.setDriveConnection(true, email)
                 }
 
                 val latest = resolvedHistory.firstOrNull()

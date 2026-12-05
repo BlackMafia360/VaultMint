@@ -24,6 +24,7 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import com.example.data.models.TotpAlgorithm
 import com.example.data.models.VaultCategory
@@ -926,7 +927,129 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("remove_web_link_item-2_portal.vendor.xyz").performClick()
         assertEquals("item-2" to "portal.vendor.xyz", removedWeb)
     }
+
+    @Test
+    fun `repository initializeVaultWithItems sets backup master password and restores items atomically`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.deleteDatabase(VaultRoomDatabase.DATABASE_NAME)
+        val prefs = com.example.data.local.VaultPreferencesStore(context)
+        val session = com.example.core.security.VaultSessionManager()
+        val bio = com.example.core.biometric.KeystoreBiometricManager(context)
+        val repo = com.example.data.repository.VaultRepositoryImpl(
+            context = context,
+            preferencesStore = prefs,
+            sessionManager = session,
+            biometricManager = bio,
+            customOpenHelperFactoryProvider = { FrameworkSQLiteOpenHelperFactory() }
+        )
+
+        val backedUpItems = listOf(
+            com.example.data.models.DecryptedVaultItem(
+                id = "restored-pw-1",
+                category = VaultCategory.PASSWORD,
+                title = "PayPal",
+                subtitle = "alice@example.test",
+                isFavorite = true,
+                createdAt = 1000L,
+                updatedAt = 2000L,
+                payload = com.example.data.models.VaultSecretPayload.PasswordAccount(
+                    serviceName = "PayPal",
+                    username = "alice@example.test",
+                    password = "RestoredPassword!1",
+                    websiteUrl = "https://paypal.com"
+                )
+            ),
+            com.example.data.models.DecryptedVaultItem(
+                id = "restored-totp-1",
+                category = VaultCategory.AUTHENTICATOR,
+                title = "GitHub",
+                subtitle = "dev@example.test",
+                isFavorite = false,
+                createdAt = 1500L,
+                updatedAt = 2500L,
+                payload = com.example.data.models.VaultSecretPayload.AuthenticatorAccount(
+                    accountName = "dev@example.test",
+                    issuer = "GitHub",
+                    secretBase32 = "JBSWY3DPEHPK3PXP",
+                    folderName = "Work"
+                )
+            )
+        )
+
+        try {
+            repo.initializeVaultWithItems("OldBackupPass!2026".toCharArray(), backedUpItems)
+            assertTrue(repo.isVaultInitialized())
+            assertEquals(2, repo.getAllDecryptedItems().size)
+
+            repo.lockVault()
+            assertFalse(repo.unlockWithMasterPassword("WrongPass!123".toCharArray()))
+            assertTrue(repo.unlockWithMasterPassword("OldBackupPass!2026".toCharArray()))
+            assertEquals(setOf("restored-pw-1", "restored-totp-1"), repo.getAllDecryptedItems().map { it.id }.toSet())
+
+            assertTrue(repo.changeMasterPassword("OldBackupPass!2026".toCharArray(), "NewUnifiedPass!2026".toCharArray()))
+            repo.lockVault()
+            assertFalse(repo.unlockWithMasterPassword("OldBackupPass!2026".toCharArray()))
+            assertTrue(repo.unlockWithMasterPassword("NewUnifiedPass!2026".toCharArray()))
+        } finally {
+            repo.lockVault()
+            context.deleteDatabase(VaultRoomDatabase.DATABASE_NAME)
+        }
+    }
+
+    @Test
+    fun `onboarding setup screen offers drive and file restore and confirms verified backup`() {
+        var driveRestoreClicked = false
+        var confirmRestoreClicked = false
+        val preview = com.example.core.backup.ParsedBackupPreview(
+            backupId = "backup-1",
+            createdAtMillis = 1_700_000_000_000L,
+            items = listOf(
+                com.example.data.models.DecryptedVaultItem(
+                    id = "item-1",
+                    category = VaultCategory.PASSWORD,
+                    title = "Example",
+                    subtitle = "alice",
+                    isFavorite = false,
+                    createdAt = 1L,
+                    updatedAt = 2L,
+                    payload = com.example.data.models.VaultSecretPayload.PasswordAccount(
+                        serviceName = "Example",
+                        username = "alice",
+                        password = "Pass!123"
+                    )
+                )
+            )
+        )
+        val pendingState = androidx.compose.runtime.mutableStateOf<PendingRestoreState?>(null)
+
+        composeTestRule.setContent {
+            VaultMintTheme {
+                com.example.features.lock.OnboardingSetupScreen(
+                    isBusy = false,
+                    errorMessage = null,
+                    pendingRestore = pendingState.value,
+                    onCreateVault = { _, _ -> },
+                    onRestoreLatestDriveBackup = { _, _ -> driveRestoreClicked = true },
+                    onConfirmOnboardingRestore = { confirmRestoreClicked = true }
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("onboarding_restore_drive_button").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("onboarding_restore_file_button").performScrollTo().assertExists()
+        assertTrue(driveRestoreClicked)
+
+        pendingState.value = PendingRestoreState(
+            sourceLabel = "Google Drive Backup",
+            rawBytes = byteArrayOf(1, 2, 3),
+            preview = preview
+        )
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("confirm_onboarding_restore_button").performClick()
+        assertTrue(confirmRestoreClicked)
+    }
 }
+
 
 
 

@@ -122,6 +122,9 @@ fun VaultMintAppRoot(
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     val requiresPostReboot by viewModel.requiresPostRebootMasterPassword.collectAsStateWithLifecycle()
     val biometricCapability by viewModel.biometricCapability.collectAsStateWithLifecycle()
+    val pendingRestore by viewModel.pendingRestore.collectAsStateWithLifecycle()
+    val driveHistory by viewModel.driveHistory.collectAsStateWithLifecycle()
+    val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
 
     when (lockState) {
         VaultLockState.UNINITIALIZED -> {
@@ -129,7 +132,24 @@ fun VaultMintAppRoot(
                 isBusy = isBusy,
                 errorMessage = authError,
                 screenshotProtectionEnabled = securityPrefs.screenshotProtectionEnabled,
-                onCreateVault = viewModel::createVault
+                pendingRestore = pendingRestore,
+                driveHistory = driveHistory,
+                statusMessage = statusMessage,
+                onClearStatusMessage = viewModel::clearStatusMessage,
+                onCreateVault = viewModel::createVault,
+                onPrepareRestoreFromUri = viewModel::prepareRestoreFromUri,
+                onRestoreLatestDriveBackup = { activity, onNeedsConsent ->
+                    viewModel.restoreLatestDriveBackup(
+                        activity = activity,
+                        onNeedsConsent = onNeedsConsent,
+                        connectDriveAccount = true
+                    )
+                },
+                onDriveConsentResult = viewModel::handleOnboardingDriveConsentResult,
+                onDownloadDriveSnapshot = viewModel::downloadDriveBackupForRestore,
+                onDecryptPendingRestore = viewModel::decryptPendingRestoreForOnboarding,
+                onConfirmOnboardingRestore = viewModel::confirmOnboardingRestore,
+                onCancelPendingRestore = viewModel::cancelPendingRestore
             )
         }
 

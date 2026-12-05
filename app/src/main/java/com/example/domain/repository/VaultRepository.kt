@@ -13,6 +13,7 @@ interface VaultRepository {
     suspend fun requiresPostRebootMasterPassword(): Boolean
 
     suspend fun initializeVault(masterPassword: CharArray)
+    suspend fun initializeVaultWithItems(masterPassword: CharArray, items: List<DecryptedVaultItem>)
     suspend fun getRemainingUnlockLockoutMillis(): Long
     suspend fun unlockWithMasterPassword(masterPassword: CharArray): Boolean
     suspend fun verifyMasterPassword(masterPassword: CharArray): Boolean
