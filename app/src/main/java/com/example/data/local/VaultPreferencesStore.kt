@@ -75,7 +75,24 @@ class VaultPreferencesStore(private val context: Context) {
         val LAST_RESTORE_TS = longPreferencesKey("last_restore_ts")
         val LAST_RESTORE_ITEM_COUNT = intPreferencesKey("last_restore_item_count")
         val CUSTOM_AUTH_FOLDERS = stringSetPreferencesKey("custom_auth_folders")
+
+        val TRUSTED_BROWSER_CERTS = stringSetPreferencesKey("trusted_browser_certs")
+        val LINKED_APP_BINDINGS_JSON = stringPreferencesKey("linked_app_bindings_json")
+
+        val FAILED_UNLOCK_COUNT = intPreferencesKey("failed_unlock_count")
+        val LOCKOUT_DURATION_MS = longPreferencesKey("lockout_duration_ms")
+        val LOCKOUT_BOOT_COUNT = intPreferencesKey("lockout_boot_count")
+        val LOCKOUT_ANCHOR_ELAPSED_MS = longPreferencesKey("lockout_anchor_elapsed_ms")
+        val LOCKOUT_ANCHOR_WALL_MS = longPreferencesKey("lockout_anchor_wall_ms")
     }
+
+    data class FailedUnlockState(
+        val failedAttempts: Int = 0,
+        val lockoutDurationMs: Long = 0L,
+        val lockoutBootCount: Int = -1,
+        val lockoutAnchorElapsedMs: Long = 0L,
+        val lockoutAnchorWallMs: Long = 0L
+    )
 
     val securityPreferences: Flow<AppSecurityPreferences> = context.vaultDataStore.data.map { prefs ->
         val theme = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
@@ -117,6 +134,77 @@ class VaultPreferencesStore(private val context: Context) {
 
     val customAuthFolders: Flow<Set<String>> = context.vaultDataStore.data.map { prefs ->
         prefs[Keys.CUSTOM_AUTH_FOLDERS].orEmpty()
+    }
+
+    val trustedBrowserCerts: Flow<Set<String>> = context.vaultDataStore.data.map { prefs ->
+        prefs[Keys.TRUSTED_BROWSER_CERTS].orEmpty()
+    }
+
+    suspend fun getTrustedBrowserCerts(): Set<String> =
+        context.vaultDataStore.data.first()[Keys.TRUSTED_BROWSER_CERTS].orEmpty()
+
+    suspend fun setTrustedBrowserCert(packageName: String, certSha256: String, trusted: Boolean) {
+        val normHex = certSha256.replace(":", "").trim().lowercase(java.util.Locale.US)
+        if (packageName.isBlank() || normHex.length != 64) return
+        val binding = "${packageName.trim()}|$normHex"
+        context.vaultDataStore.edit { prefs ->
+            val current = prefs[Keys.TRUSTED_BROWSER_CERTS].orEmpty()
+            prefs[Keys.TRUSTED_BROWSER_CERTS] = if (trusted) current + binding else current - binding
+        }
+    }
+
+    suspend fun getLinkedAppBindings(): Map<String, Set<String>> {
+        val raw = context.vaultDataStore.data.first()[Keys.LINKED_APP_BINDINGS_JSON].orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            json.decodeFromString<Map<String, List<String>>>(raw)
+                .mapValues { (_, list) -> list.toSet() }
+        }.getOrDefault(emptyMap())
+    }
+
+    suspend fun addLinkedAppBinding(itemId: String, packageName: String, certSha256: String) {
+        val normHex = certSha256.replace(":", "").trim().lowercase(java.util.Locale.US)
+        if (itemId.isBlank() || packageName.isBlank() || normHex.length != 64) return
+        val binding = "${packageName.trim()}|$normHex"
+        context.vaultDataStore.edit { prefs ->
+            val existing = prefs[Keys.LINKED_APP_BINDINGS_JSON]?.let {
+                runCatching { json.decodeFromString<Map<String, List<String>>>(it) }.getOrNull()
+            }.orEmpty().toMutableMap()
+            val updatedList = (existing[itemId].orEmpty() + binding).distinct()
+            existing[itemId] = updatedList
+            prefs[Keys.LINKED_APP_BINDINGS_JSON] = json.encodeToString(existing)
+        }
+    }
+
+    suspend fun getFailedUnlockState(): FailedUnlockState {
+        val prefs = context.vaultDataStore.data.first()
+        return FailedUnlockState(
+            failedAttempts = prefs[Keys.FAILED_UNLOCK_COUNT] ?: 0,
+            lockoutDurationMs = prefs[Keys.LOCKOUT_DURATION_MS] ?: 0L,
+            lockoutBootCount = prefs[Keys.LOCKOUT_BOOT_COUNT] ?: -1,
+            lockoutAnchorElapsedMs = prefs[Keys.LOCKOUT_ANCHOR_ELAPSED_MS] ?: 0L,
+            lockoutAnchorWallMs = prefs[Keys.LOCKOUT_ANCHOR_WALL_MS] ?: 0L
+        )
+    }
+
+    suspend fun saveFailedUnlockState(state: FailedUnlockState) {
+        context.vaultDataStore.edit { prefs ->
+            prefs[Keys.FAILED_UNLOCK_COUNT] = state.failedAttempts
+            prefs[Keys.LOCKOUT_DURATION_MS] = state.lockoutDurationMs
+            prefs[Keys.LOCKOUT_BOOT_COUNT] = state.lockoutBootCount
+            prefs[Keys.LOCKOUT_ANCHOR_ELAPSED_MS] = state.lockoutAnchorElapsedMs
+            prefs[Keys.LOCKOUT_ANCHOR_WALL_MS] = state.lockoutAnchorWallMs
+        }
+    }
+
+    suspend fun resetFailedUnlockState() {
+        context.vaultDataStore.edit { prefs ->
+            prefs.remove(Keys.FAILED_UNLOCK_COUNT)
+            prefs.remove(Keys.LOCKOUT_DURATION_MS)
+            prefs.remove(Keys.LOCKOUT_BOOT_COUNT)
+            prefs.remove(Keys.LOCKOUT_ANCHOR_ELAPSED_MS)
+            prefs.remove(Keys.LOCKOUT_ANCHOR_WALL_MS)
+        }
     }
 
     suspend fun getCryptoMetadata(): StoredVaultCryptoMetadata {

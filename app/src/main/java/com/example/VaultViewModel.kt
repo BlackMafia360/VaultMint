@@ -17,6 +17,7 @@ import com.example.core.backup.DriveBackupWorker
 import com.example.core.backup.ParsedBackupPreview
 import com.example.core.biometric.BiometricCapability
 import com.example.core.biometric.BiometricCryptoResult
+import com.example.core.security.MasterPasswordPolicy
 import com.example.core.security.VaultLockState
 import com.example.data.local.AppSecurityPreferences
 import com.example.data.models.AutoLockTimeout
@@ -133,6 +134,10 @@ class VaultViewModel(
     val backupStatus: StateFlow<VaultBackupStatus> =
         container.preferencesStore.backupStatus
             .stateIn(viewModelScope, SharingStarted.Eagerly, VaultBackupStatus())
+
+    val trustedBrowserCerts: StateFlow<Set<String>> =
+        container.preferencesStore.trustedBrowserCerts
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
     private val _authError = MutableStateFlow<String?>(null)
     val authError: StateFlow<String?> = _authError.asStateFlow()
@@ -435,8 +440,10 @@ class VaultViewModel(
     }
 
     fun createVault(password: String, confirmPassword: String) {
-        if (password.length < 10) {
-            _authError.value = "Master Password must be at least 10 characters."
+        val policy = MasterPasswordPolicy.validateNewPassword(password)
+        if (!policy.isValid) {
+            _authError.value = policy.errorMessage
+                ?: "Master Password must be at least ${MasterPasswordPolicy.MIN_LENGTH} characters."
             return
         }
         if (password != confirmPassword) {
@@ -457,6 +464,22 @@ class VaultViewModel(
         }
     }
 
+    suspend fun getRemainingUnlockLockoutMillis(): Long {
+        return container.vaultRepository.getRemainingUnlockLockoutMillis()
+    }
+
+    fun setTrustedBrowserCert(packageName: String, certSha256: String, trusted: Boolean) {
+        recordActivity()
+        viewModelScope.launch {
+            container.preferencesStore.setTrustedBrowserCert(packageName, certSha256, trusted)
+            _statusMessage.value = if (trusted) {
+                "Approved browser $packageName for Autofill domain matching."
+            } else {
+                "Removed Autofill trust for $packageName."
+            }
+        }
+    }
+
     fun unlockWithMasterPassword(password: String) {
         if (password.isBlank()) {
             _authError.value = "Enter your Master Password."
@@ -466,11 +489,23 @@ class VaultViewModel(
         _isBusy.value = true
         viewModelScope.launch {
             try {
+                val preRemaining = container.vaultRepository.getRemainingUnlockLockoutMillis()
+                if (preRemaining > 0L) {
+                    val secs = ((preRemaining + 999L) / 1000L).coerceAtLeast(1L)
+                    _authError.value = "Too many failed attempts. Please wait ${secs}s before trying again."
+                    return@launch
+                }
                 val ok = container.vaultRepository.unlockWithMasterPassword(password.toCharArray())
                 if (ok) {
                     _requiresPostRebootMasterPassword.value = false
                 } else {
-                    _authError.value = "Incorrect Master Password. Please try again."
+                    val postRemaining = container.vaultRepository.getRemainingUnlockLockoutMillis()
+                    _authError.value = if (postRemaining > 0L) {
+                        val secs = ((postRemaining + 999L) / 1000L).coerceAtLeast(1L)
+                        "Incorrect Master Password. Wait ${secs}s before trying again."
+                    } else {
+                        "Incorrect Master Password. Please try again."
+                    }
                 }
             } finally {
                 _isBusy.value = false
@@ -534,8 +569,13 @@ class VaultViewModel(
         confirmPassword: String,
         onResult: (Boolean, String) -> Unit
     ) {
-        if (newPassword.length < 10) {
-            onResult(false, "New Master Password must be at least 10 characters.")
+        val policy = MasterPasswordPolicy.validateNewPassword(newPassword)
+        if (!policy.isValid) {
+            onResult(
+                false,
+                policy.errorMessage
+                    ?: "New Master Password must be at least ${MasterPasswordPolicy.MIN_LENGTH} characters."
+            )
             return
         }
         if (newPassword != confirmPassword) {
@@ -545,6 +585,12 @@ class VaultViewModel(
         _isBusy.value = true
         viewModelScope.launch {
             try {
+                val preRemaining = container.vaultRepository.getRemainingUnlockLockoutMillis()
+                if (preRemaining > 0L) {
+                    val secs = ((preRemaining + 999L) / 1000L).coerceAtLeast(1L)
+                    onResult(false, "Too many failed attempts. Wait ${secs}s.")
+                    return@launch
+                }
                 val ok = container.vaultRepository.changeMasterPassword(
                     currentPassword.toCharArray(),
                     newPassword.toCharArray()
@@ -552,7 +598,13 @@ class VaultViewModel(
                 if (ok) {
                     onResult(true, "Master Password updated and encryption key re-wrapped.")
                 } else {
-                    onResult(false, "Current Master Password is incorrect.")
+                    val postRemaining = container.vaultRepository.getRemainingUnlockLockoutMillis()
+                    if (postRemaining > 0L) {
+                        val secs = ((postRemaining + 999L) / 1000L).coerceAtLeast(1L)
+                        onResult(false, "Current Master Password is incorrect. Wait ${secs}s.")
+                    } else {
+                        onResult(false, "Current Master Password is incorrect.")
+                    }
                 }
             } finally {
                 _isBusy.value = false
@@ -829,8 +881,22 @@ class VaultViewModel(
         viewModelScope.launch {
             try {
                 val bytes = withContext(Dispatchers.IO) {
-                    appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw IllegalStateException("Unable to read selected file")
+                    val maxBytes = 50 * 1024 * 1024
+                    appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(16 * 1024)
+                        var total = 0
+                        while (true) {
+                            val read = stream.read(buffer)
+                            if (read <= 0) break
+                            total += read
+                            if (total > maxBytes) {
+                                throw IllegalArgumentException("Selected backup exceeds the 50 MB size limit.")
+                            }
+                            out.write(buffer, 0, read)
+                        }
+                        out.toByteArray()
+                    } ?: throw IllegalStateException("Unable to read selected file")
                 }
                 BackupPackageManager.validateEnvelopeFormat(bytes)
                 _pendingRestore.value = PendingRestoreState(

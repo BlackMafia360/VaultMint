@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.room.withTransaction
 import org.bouncycastle.util.encoders.Base64
 import androidx.sqlite.db.SupportSQLiteOpenHelper
@@ -46,11 +47,14 @@ class VaultRepositoryImpl(
     private val preferencesStore: VaultPreferencesStore,
     private val sessionManager: VaultSessionManager,
     private val biometricManager: KeystoreBiometricManager,
-    private val customOpenHelperFactoryProvider: ((ByteArray) -> SupportSQLiteOpenHelper.Factory)? = null
+    private val customOpenHelperFactoryProvider: ((ByteArray) -> SupportSQLiteOpenHelper.Factory)? = null,
+    private val elapsedRealtimeProvider: () -> Long = { SystemClock.elapsedRealtime() },
+    private val wallTimeProvider: () -> Long = { System.currentTimeMillis() }
 ) : VaultRepository {
 
     private val json = Json { ignoreUnknownKeys = true }
     private val dbMutex = Mutex()
+    private val authAttemptMutex = Mutex()
     private val closeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
@@ -88,6 +92,7 @@ class VaultRepositoryImpl(
                     wrappedDbKey = wrappedDbKey,
                     bootCount = bootCount
                 )
+                preferencesStore.resetFailedUnlockState()
                 openDatabase(dbKey)
                 activeDatabase?.vaultItemDao()?.countAll()
             }
@@ -98,27 +103,77 @@ class VaultRepositoryImpl(
         }
     }
 
+    override suspend fun getRemainingUnlockLockoutMillis(): Long = withContext(Dispatchers.IO) {
+        val state = preferencesStore.getFailedUnlockState()
+        computeRemainingLockoutMillis(state)
+    }
+
+    private fun computeRemainingLockoutMillis(state: VaultPreferencesStore.FailedUnlockState): Long {
+        val boundedDuration = state.lockoutDurationMs.coerceIn(0L, MAX_LOCKOUT_MS)
+        if (boundedDuration <= 0L) return 0L
+
+        val currentBoot = biometricManager.currentBootCount()
+        if (currentBoot >= 0 && state.lockoutBootCount == currentBoot && state.lockoutAnchorElapsedMs > 0L) {
+            val elapsed = (elapsedRealtimeProvider() - state.lockoutAnchorElapsedMs).coerceAtLeast(0L)
+            return (boundedDuration - elapsed).coerceAtLeast(0L)
+        }
+
+        val nowWall = wallTimeProvider()
+        if (state.lockoutAnchorWallMs <= 0L || nowWall < state.lockoutAnchorWallMs) {
+            return boundedDuration
+        }
+        val wallElapsed = nowWall - state.lockoutAnchorWallMs
+        return (boundedDuration - wallElapsed).coerceAtLeast(0L)
+    }
+
+    private suspend fun recordFailedUnlockAttempt(): Long = authAttemptMutex.withLock {
+        val current = preferencesStore.getFailedUnlockState()
+        val nextAttempts = (current.failedAttempts + 1).coerceAtLeast(1)
+        val durationMs = lockoutDurationForAttempts(nextAttempts)
+        val boot = biometricManager.currentBootCount()
+        preferencesStore.saveFailedUnlockState(
+            VaultPreferencesStore.FailedUnlockState(
+                failedAttempts = nextAttempts,
+                lockoutDurationMs = durationMs,
+                lockoutBootCount = boot,
+                lockoutAnchorElapsedMs = elapsedRealtimeProvider(),
+                lockoutAnchorWallMs = wallTimeProvider()
+            )
+        )
+        durationMs
+    }
+
     override suspend fun unlockWithMasterPassword(masterPassword: CharArray): Boolean =
         withContext(Dispatchers.Default) {
             val meta = withContext(Dispatchers.IO) { preferencesStore.getCryptoMetadata() }
-            val kdfParams = meta.kdfParams ?: return@withContext false
-            val wrappedDek = meta.wrappedDek ?: return@withContext false
-            val wrappedDbKey = meta.wrappedDbKey ?: return@withContext false
+            val kdfParams = meta.kdfParams
+            val wrappedDek = meta.wrappedDek
+            val wrappedDbKey = meta.wrappedDbKey
 
             var dek: ByteArray? = null
             var dbKey: ByteArray? = null
             return@withContext try {
+                if (kdfParams == null || wrappedDek == null || wrappedDbKey == null) {
+                    return@withContext false
+                }
+                if (getRemainingUnlockLockoutMillis() > 0L) {
+                    return@withContext false
+                }
                 dek = VaultCryptoEngine.unwrapKeyWithMasterPassword(wrappedDek, masterPassword, kdfParams)
                 dbKey = VaultCryptoEngine.decryptAesGcm(wrappedDbKey, dek, DB_KEY_AAD)
                 withContext(Dispatchers.IO) {
                     openDatabase(dbKey)
                     activeDatabase?.vaultItemDao()?.countAll()
                     preferencesStore.updateBootCount(biometricManager.currentBootCount())
+                    preferencesStore.resetFailedUnlockState()
                 }
                 sessionManager.openSession(dek, dbKey)
                 true
             } catch (_: Exception) {
-                withContext(Dispatchers.IO) { closeDatabaseLocked() }
+                withContext(Dispatchers.IO) {
+                    closeDatabaseLocked()
+                    recordFailedUnlockAttempt()
+                }
                 false
             } finally {
                 VaultCryptoEngine.zeroize(dek, dbKey)
@@ -129,13 +184,25 @@ class VaultRepositoryImpl(
     override suspend fun verifyMasterPassword(masterPassword: CharArray): Boolean =
         withContext(Dispatchers.Default) {
             val meta = withContext(Dispatchers.IO) { preferencesStore.getCryptoMetadata() }
-            val kdfParams = meta.kdfParams ?: return@withContext false
-            val wrappedDek = meta.wrappedDek ?: return@withContext false
+            val kdfParams = meta.kdfParams
+            val wrappedDek = meta.wrappedDek
             var dek: ByteArray? = null
             return@withContext try {
+                if (kdfParams == null || wrappedDek == null) {
+                    return@withContext false
+                }
+                if (getRemainingUnlockLockoutMillis() > 0L) {
+                    return@withContext false
+                }
                 dek = VaultCryptoEngine.unwrapKeyWithMasterPassword(wrappedDek, masterPassword, kdfParams)
+                withContext(Dispatchers.IO) {
+                    preferencesStore.resetFailedUnlockState()
+                }
                 true
             } catch (_: Exception) {
+                withContext(Dispatchers.IO) {
+                    recordFailedUnlockAttempt()
+                }
                 false
             } finally {
                 VaultCryptoEngine.zeroize(dek)
@@ -148,11 +215,17 @@ class VaultRepositoryImpl(
         newPassword: CharArray
     ): Boolean = withContext(Dispatchers.Default) {
         val meta = withContext(Dispatchers.IO) { preferencesStore.getCryptoMetadata() }
-        val currentParams = meta.kdfParams ?: return@withContext false
-        val currentWrappedDek = meta.wrappedDek ?: return@withContext false
+        val currentParams = meta.kdfParams
+        val currentWrappedDek = meta.wrappedDek
 
         var dek: ByteArray? = null
         return@withContext try {
+            if (currentParams == null || currentWrappedDek == null) {
+                return@withContext false
+            }
+            if (getRemainingUnlockLockoutMillis() > 0L) {
+                return@withContext false
+            }
             dek = VaultCryptoEngine.unwrapKeyWithMasterPassword(
                 currentWrappedDek,
                 currentPassword,
@@ -163,9 +236,13 @@ class VaultRepositoryImpl(
             val bootCount = biometricManager.currentBootCount()
             withContext(Dispatchers.IO) {
                 preferencesStore.updateMasterPasswordWrapping(newParams, newWrappedDek, bootCount)
+                preferencesStore.resetFailedUnlockState()
             }
             true
         } catch (_: Exception) {
+            withContext(Dispatchers.IO) {
+                recordFailedUnlockAttempt()
+            }
             false
         } finally {
             VaultCryptoEngine.zeroize(dek)
@@ -647,5 +724,15 @@ class VaultRepositoryImpl(
 
     companion object {
         private val DB_KEY_AAD = "vaultmint-dbkey-v1".toByteArray(StandardCharsets.UTF_8)
+        private const val MAX_LOCKOUT_MS = 300_000L
+
+        internal fun lockoutDurationForAttempts(failedAttempts: Int): Long = when {
+            failedAttempts <= 3 -> 0L
+            failedAttempts == 4 -> 5_000L
+            failedAttempts == 5 -> 15_000L
+            failedAttempts == 6 -> 30_000L
+            failedAttempts == 7 -> 60_000L
+            else -> MAX_LOCKOUT_MS
+        }
     }
 }

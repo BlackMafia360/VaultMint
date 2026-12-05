@@ -174,46 +174,143 @@ class BackupAndSecurityUnitTest {
         assertEquals(1, matched.size)
         assertEquals("pw-1", matched.first().id)
 
-        val subdomainMatched = VaultMintAutofillService.filterMatchingAccounts(items, "accounts.example.test", null)
+        // Subdomain of saved host matches, while sibling subdomain does not
+        val subdomainMatched = VaultMintAutofillService.filterMatchingAccounts(items, "login.mail.example.test", null)
         assertEquals(1, subdomainMatched.size)
         assertEquals("pw-1", subdomainMatched.first().id)
+
+        val siblingRejected = VaultMintAutofillService.filterMatchingAccounts(items, "accounts.example.test", null)
+        assertEquals(0, siblingRejected.size)
     }
 
     @Test
-    fun `authenticator folderName survives backup roundtrip and autofill matches 2fa domain aliases`() {
-        val authChatGpt = DecryptedVaultItem(
+    fun `strict autofill blocks phishing subdomains reverse match blank url and unlinked native apps`() {
+        val paypalLogin = DecryptedVaultItem(
+            id = "pw-paypal",
+            category = VaultCategory.PASSWORD,
+            title = "PayPal",
+            subtitle = "alice@example.com",
+            isFavorite = false,
+            createdAt = 1L,
+            updatedAt = 1L,
+            payload = VaultSecretPayload.PasswordAccount(
+                serviceName = "PayPal",
+                username = "alice@example.com",
+                password = "SyntheticPassword!1",
+                websiteUrl = "https://paypal.com"
+            )
+        )
+        val blankUrlPayPal = DecryptedVaultItem(
+            id = "pw-blank",
+            category = VaultCategory.PASSWORD,
+            title = "PayPal Legacy",
+            subtitle = "legacy@example.com",
+            isFavorite = false,
+            createdAt = 1L,
+            updatedAt = 1L,
+            payload = VaultSecretPayload.PasswordAccount(
+                serviceName = "PayPal",
+                username = "legacy@example.com",
+                password = "SyntheticPassword!2",
+                websiteUrl = ""
+            )
+        )
+        val subDomainOnly = DecryptedVaultItem(
+            id = "pw-sub",
+            category = VaultCategory.PASSWORD,
+            title = "SubPortal",
+            subtitle = "sub",
+            isFavorite = false,
+            createdAt = 1L,
+            updatedAt = 1L,
+            payload = VaultSecretPayload.PasswordAccount(
+                serviceName = "SubPortal",
+                username = "sub",
+                password = "SyntheticPassword!3",
+                websiteUrl = "https://portal.vendor.com"
+            )
+        )
+        val all = listOf(paypalLogin, blankUrlPayPal, subDomainOnly)
+
+        // Legitimate subdomain matches saved apex domain; blank-URL entry never auto-matches
+        val legitimateSub = VaultMintAutofillService.filterMatchingAccounts(all, "login.paypal.com", null)
+        assertEquals(listOf("pw-paypal"), legitimateSub.map { it.id })
+
+        // Phishing lookalike domain must NOT match
+        assertEquals(0, VaultMintAutofillService.filterMatchingAccounts(all, "paypal.attacker.com", null).size)
+
+        // Unlinked native package containing service name must NOT match
+        assertEquals(0, VaultMintAutofillService.filterMatchingAccounts(all, null, "com.evil.paypal").size)
+
+        // Reverse match (page = vendor.com when saved = portal.vendor.com) must NOT match
+        assertEquals(0, VaultMintAutofillService.filterMatchingAccounts(all, "vendor.com", null).size)
+
+        // Native app matches ONLY when bound with exact (packageName, certSha256)
+        val certHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        val wrongHash = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+        val bindings = mapOf("pw-paypal" to setOf("com.paypal.android.p2pmobile|$certHash"))
+        assertEquals(
+            listOf("pw-paypal"),
+            VaultMintAutofillService.filterMatchingAccounts(all, null, "com.paypal.android.p2pmobile", certHash, bindings).map { it.id }
+        )
+        assertEquals(
+            0,
+            VaultMintAutofillService.filterMatchingAccounts(all, null, "com.paypal.android.p2pmobile", wrongHash, bindings).size
+        )
+    }
+
+    @Test
+    fun `autofill password inputType bitmask check excludes email fields`() {
+        val emailType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+        val webEmailType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS
+        val textPwdType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        val webPwdType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+        val visiblePwdType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        val numPwdType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
+
+        assertFalse(com.example.features.autofill.AssistStructureParser.isPasswordInputType(emailType))
+        assertFalse(com.example.features.autofill.AssistStructureParser.isPasswordInputType(webEmailType))
+        assertTrue(com.example.features.autofill.AssistStructureParser.isPasswordInputType(textPwdType))
+        assertTrue(com.example.features.autofill.AssistStructureParser.isPasswordInputType(webPwdType))
+        assertTrue(com.example.features.autofill.AssistStructureParser.isPasswordInputType(visiblePwdType))
+        assertTrue(com.example.features.autofill.AssistStructureParser.isPasswordInputType(numPwdType))
+    }
+
+    @Test
+    fun `authenticator folderName survives backup roundtrip and strict 2fa matching blocks attacker subdomains`() {
+        val authOpenAi = DecryptedVaultItem(
             id = "totp-1",
             category = VaultCategory.AUTHENTICATOR,
-            title = "ChatGPT",
+            title = "OpenAI",
             subtitle = "user1@example.test",
             isFavorite = false,
             createdAt = 100L,
             updatedAt = 200L,
             payload = VaultSecretPayload.AuthenticatorAccount(
-                issuer = "ChatGPT",
+                issuer = "OpenAI",
                 accountName = "user1@example.test",
                 secretBase32 = "JBSWY3DPEHPK3PXP",
                 folderName = "OpenAI Team"
             )
         )
-        val authGithub = DecryptedVaultItem(
+        val authPayPal = DecryptedVaultItem(
             id = "totp-2",
             category = VaultCategory.AUTHENTICATOR,
-            title = "GitHub",
+            title = "PayPal",
             subtitle = "dev@example.test",
             isFavorite = false,
             createdAt = 100L,
             updatedAt = 200L,
             payload = VaultSecretPayload.AuthenticatorAccount(
-                issuer = "GitHub",
+                issuer = "PayPal",
                 accountName = "dev@example.test",
                 secretBase32 = "JBSWY3DPEHPK3PXQ",
-                folderName = "Work"
+                folderName = "Finance"
             )
         )
 
         val backupBytes = BackupPackageManager.createEncryptedBackup(
-            items = listOf(authChatGpt, authGithub),
+            items = listOf(authOpenAi, authPayPal),
             masterPassword = "FolderBackupPass!1".toCharArray(),
             kdfMemoryKb = Argon2KdfParams.MIN_MEMORY_KB,
             kdfIterations = 1
@@ -225,13 +322,43 @@ class BackupAndSecurityUnitTest {
         val restoredAuth = restored.items.first().payload as VaultSecretPayload.AuthenticatorAccount
         assertEquals("OpenAI Team", restoredAuth.folderName)
 
+        // Exact registrable domain brand matches auth.openai.com
         val matchedOpenAi = VaultMintAutofillService.filterMatchingAuthenticators(
             items = restored.items,
-            webDomain = "auth.openai.com",
+            trustedWebDomain = "auth.openai.com",
             packageName = null
         )
-        assertEquals(1, matchedOpenAi.size)
-        assertEquals("totp-1", matchedOpenAi.first().id)
+        assertEquals(listOf("totp-1"), matchedOpenAi.map { it.id })
+
+        // Attacker subdomain paypal.attacker.com must NOT match PayPal 2FA
+        val attackerMatch = VaultMintAutofillService.filterMatchingAuthenticators(
+            items = restored.items,
+            trustedWebDomain = "paypal.attacker.com",
+            packageName = null
+        )
+        assertEquals(0, attackerMatch.size)
+    }
+
+    @Test
+    fun `master password policy and eff passphrase entropy enforce strong defaults`() {
+        assertFalse(com.example.core.security.MasterPasswordPolicy.validateNewPassword("Short1!").isValid)
+        assertFalse(com.example.core.security.MasterPasswordPolicy.validateNewPassword("aaaaaaaaaaaa").isValid)
+        assertFalse(com.example.core.security.MasterPasswordPolicy.validateNewPassword("1234567890ab").isValid)
+        assertFalse(com.example.core.security.MasterPasswordPolicy.validateNewPassword("qwertyuiop12").isValid)
+        assertFalse(com.example.core.security.MasterPasswordPolicy.validateNewPassword("password1234").isValid)
+        assertTrue(com.example.core.security.MasterPasswordPolicy.validateNewPassword("Correct-Horse-Battery-99").isValid)
+
+        val defaultOpts = com.example.features.generator.PassphraseOptions()
+        assertEquals(6, defaultOpts.wordCount)
+
+        val parsed = com.example.features.generator.PasswordGenerator.parseWordListLines(
+            sequenceOf("11111\tabacus", "11112\tbeacon", "# comment", "", "11113 cypress")
+        )
+        assertEquals(listOf("abacus", "beacon", "cypress"), parsed)
+
+        val fakeEffList = (1..7776).map { "word$it" }
+        val strength = com.example.features.generator.PasswordGenerator.estimatePassphraseStrength(defaultOpts, fakeEffList)
+        assertTrue("Expected >= 75 bits for 6 EFF words", strength.entropyBits >= 75.0)
     }
 
     @Test

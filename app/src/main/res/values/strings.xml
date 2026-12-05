@@ -22,7 +22,7 @@
     <string name="unlock_biometric_action">Unlock with Biometrics</string>
     <string name="biometric_reboot_notice">Master Password is required after device reboot or biometric enrollment changes.</string>
     <string name="error_passwords_mismatch">Passwords do not match.</string>
-    <string name="error_password_too_short">Master Password must be at least 10 characters.</string>
+    <string name="error_password_too_short">Master Password must be at least 12 characters.</string>
     <string name="error_invalid_master_password">Incorrect Master Password. Please try again.</string>
 
     <!-- Security & Reveal -->

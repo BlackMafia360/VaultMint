@@ -12,10 +12,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -35,14 +39,20 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
+import com.example.VaultMintContainer
+import com.example.core.biometric.BiometricCapability
 import com.example.data.models.DecryptedVaultItem
 import com.example.data.models.RecoveryCodeEntry
 import com.example.data.models.TotpAlgorithm
@@ -52,13 +62,22 @@ import com.example.features.authenticator.Base32Codec
 import com.example.features.generator.PasswordGenerator
 import com.example.features.generator.PasswordOptions
 import com.example.features.generator.PasswordStrengthLabel
+import com.example.ui.components.MasterPasswordPromptDialog
 import com.example.ui.components.icon
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VaultItemEditorScreen(
     existingItemId: String?,
     initialCategory: VaultCategory,
+    preAuthenticated: Boolean = false,
+    requireReauthOnReveal: Boolean = true,
+    biometricEnabled: Boolean = false,
+    biometricCapability: BiometricCapability = BiometricCapability.UNSUPPORTED,
+    container: VaultMintContainer? = null,
+    verifyMasterPassword: suspend (String) -> Boolean = { false },
+    getRemainingLockoutMillis: suspend () -> Long = { 0L },
     availableAuthFolders: List<String> = emptyList(),
     findReusedPasswordServices: (String, String?) -> List<String> = { _, _ -> emptyList() },
     onUserActivity: () -> Unit = {},
@@ -66,11 +85,18 @@ fun VaultItemEditorScreen(
     onSave: (String?, VaultSecretPayload, Boolean, (String) -> Unit) -> Unit,
     onCancel: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     var category by remember { mutableStateOf(initialCategory) }
     var isFavorite by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isLoaded by remember(existingItemId) { mutableStateOf(existingItemId == null) }
+    var isAuthorizedToView by remember(existingItemId, preAuthenticated) {
+        mutableStateOf(existingItemId == null || preAuthenticated || !requireReauthOnReveal)
+    }
+    var showEditAuthPrompt by remember { mutableStateOf(false) }
+    var editAuthError by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
 
     // Shared form fields
@@ -85,7 +111,45 @@ fun VaultItemEditorScreen(
     var totpDigits by remember { mutableStateOf(6) }
     var totpPeriod by remember { mutableStateOf(30) }
     var existingRecoveryEntries by remember { mutableStateOf<List<RecoveryCodeEntry>>(emptyList()) }
-    var showSecretInput by remember { mutableStateOf(false) }
+
+    // Separate reveal flags for masked secret inputs (all default to masked = false)
+    var showPasswordSecret by remember { mutableStateOf(false) }
+    var showTotpSecret by remember { mutableStateOf(false) }
+    var showApiKeySecret by remember { mutableStateOf(false) }
+    var showAccessTokenSecret by remember { mutableStateOf(false) }
+    var showApiSecret by remember { mutableStateOf(false) }
+    var showWifiSecret by remember { mutableStateOf(false) }
+
+    val secretKeyboardOptions = remember {
+        KeyboardOptions(
+            keyboardType = KeyboardType.Password,
+            autoCorrectEnabled = false
+        )
+    }
+
+    fun triggerEditReauth() {
+        val activity = context as? FragmentActivity
+        if (container != null &&
+            biometricEnabled &&
+            biometricCapability == BiometricCapability.AVAILABLE &&
+            activity != null
+        ) {
+            container.biometricManager.showBiometricPrompt(
+                activity = activity,
+                title = "Verify Identity",
+                subtitle = "Authenticate to view and edit this entry",
+                negativeButtonText = "Use Master Password",
+                onSuccess = { isAuthorizedToView = true },
+                onError = {
+                    editAuthError = null
+                    showEditAuthPrompt = true
+                }
+            )
+        } else {
+            editAuthError = null
+            showEditAuthPrompt = true
+        }
+    }
 
     LaunchedEffect(existingItemId) {
         if (existingItemId != null) {
@@ -93,6 +157,14 @@ fun VaultItemEditorScreen(
             if (loaded != null) {
                 category = loaded.category
                 isFavorite = loaded.isFavorite
+                val sensitiveDocType = loaded.category == VaultCategory.RECOVERY_CODES ||
+                    loaded.category == VaultCategory.SECURE_NOTE
+                if (!preAuthenticated && (requireReauthOnReveal || sensitiveDocType)) {
+                    isAuthorizedToView = false
+                    triggerEditReauth()
+                } else {
+                    isAuthorizedToView = true
+                }
                 when (val p = loaded.payload) {
                     is VaultSecretPayload.PasswordAccount -> {
                         f1 = p.serviceName; f2 = p.username; f3 = p.email; f4 = p.password
@@ -136,6 +208,42 @@ fun VaultItemEditorScreen(
         }
     }
 
+    if (showEditAuthPrompt && !isAuthorizedToView) {
+        MasterPasswordPromptDialog(
+            title = "Verify Identity",
+            subtitle = "Authenticate before viewing or editing protected secrets.",
+            confirmLabel = "Unlock Editor",
+            errorMessage = editAuthError,
+            onDismiss = {
+                showEditAuthPrompt = false
+                onCancel()
+            },
+            onConfirm = { entered ->
+                scope.launch {
+                    val lockoutMs = getRemainingLockoutMillis()
+                    if (lockoutMs > 0L) {
+                        val secs = ((lockoutMs + 999L) / 1000L).coerceAtLeast(1L)
+                        editAuthError = "Too many failed attempts. Wait ${secs}s before retrying."
+                        return@launch
+                    }
+                    if (verifyMasterPassword(entered)) {
+                        showEditAuthPrompt = false
+                        editAuthError = null
+                        isAuthorizedToView = true
+                    } else {
+                        val nextLockoutMs = getRemainingLockoutMillis()
+                        editAuthError = if (nextLockoutMs > 0L) {
+                            val secs = ((nextLockoutMs + 999L) / 1000L).coerceAtLeast(1L)
+                            "Incorrect Master Password. Wait ${secs}s before retrying."
+                        } else {
+                            "Incorrect Master Password."
+                        }
+                    }
+                }
+            }
+        )
+    }
+
     val reusedServices = remember(category, f4, existingItemId) {
         if (category == VaultCategory.PASSWORD && f4.isNotEmpty()) {
             findReusedPasswordServices(f4, existingItemId)
@@ -165,6 +273,26 @@ fun VaultItemEditorScreen(
             )
         }
     ) { padding ->
+        if (!isAuthorizedToView) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(Icons.Outlined.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.height(12.dp))
+                Text("Authentication required to edit this entry.", style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(12.dp))
+                Button(onClick = { triggerEditReauth() }) {
+                    Text("Verify Identity")
+                }
+            }
+            return@Scaffold
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -211,14 +339,22 @@ fun VaultItemEditorScreen(
                         value = f4,
                         onValueChange = { onUserActivity(); f4 = it },
                         label = { Text("Password") },
-                        visualTransformation = if (showSecretInput) VisualTransformation.None else PasswordVisualTransformation(),
+                        visualTransformation = if (showPasswordSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = secretKeyboardOptions,
                         trailingIcon = {
-                            IconButton(onClick = {
-                                onUserActivity()
-                                f4 = PasswordGenerator.generate(PasswordOptions(length = 20))
-                                showSecretInput = true
-                            }) {
-                                Icon(Icons.Outlined.AutoFixHigh, contentDescription = "Generate strong password")
+                            Row {
+                                IconButton(onClick = { showPasswordSecret = !showPasswordSecret }) {
+                                    Icon(
+                                        imageVector = if (showPasswordSecret) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                        contentDescription = if (showPasswordSecret) "Hide password" else "Show password"
+                                    )
+                                }
+                                IconButton(onClick = {
+                                    onUserActivity()
+                                    f4 = PasswordGenerator.generate(PasswordOptions(length = 20))
+                                }) {
+                                    Icon(Icons.Outlined.AutoFixHigh, contentDescription = "Generate strong password")
+                                }
                             }
                         },
                         modifier = Modifier.fillMaxWidth().testTag("editor_password")
@@ -259,7 +395,22 @@ fun VaultItemEditorScreen(
                 VaultCategory.AUTHENTICATOR -> {
                     OutlinedTextField(f1, { onUserActivity(); f1 = it }, label = { Text("Issuer (e.g., ChatGPT, GitHub)") }, modifier = Modifier.fillMaxWidth().testTag("editor_issuer"))
                     OutlinedTextField(f2, { onUserActivity(); f2 = it }, label = { Text("Account Name *") }, modifier = Modifier.fillMaxWidth().testTag("editor_account"))
-                    OutlinedTextField(f3, { onUserActivity(); f3 = it }, label = { Text("Base32 Secret Key *") }, modifier = Modifier.fillMaxWidth().testTag("editor_totp_secret"))
+                    OutlinedTextField(
+                        value = f3,
+                        onValueChange = { onUserActivity(); f3 = it },
+                        label = { Text("Base32 Secret Key *") },
+                        visualTransformation = if (showTotpSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = secretKeyboardOptions,
+                        trailingIcon = {
+                            IconButton(onClick = { showTotpSecret = !showTotpSecret }) {
+                                Icon(
+                                    imageVector = if (showTotpSecret) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = if (showTotpSecret) "Hide Base32 secret" else "Reveal Base32 secret"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("editor_totp_secret")
+                    )
                     OutlinedTextField(f7, { onUserActivity(); f7 = it }, label = { Text("Folder (optional, e.g., ChatGPT)") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("editor_auth_folder"))
                     if (availableAuthFolders.isNotEmpty()) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -283,6 +434,10 @@ fun VaultItemEditorScreen(
                         value = f2,
                         onValueChange = { onUserActivity(); f2 = it },
                         label = { Text("Recovery Codes (one per line)") },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false
+                        ),
                         minLines = 4,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -291,9 +446,54 @@ fun VaultItemEditorScreen(
 
                 VaultCategory.API_KEY -> {
                     OutlinedTextField(f1, { onUserActivity(); f1 = it }, label = { Text("Service Name *") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(f3, { onUserActivity(); f3 = it }, label = { Text("API Key") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(f4, { onUserActivity(); f4 = it }, label = { Text("Access Token") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(f5, { onUserActivity(); f5 = it }, label = { Text("Secret") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = f3,
+                        onValueChange = { onUserActivity(); f3 = it },
+                        label = { Text("API Key") },
+                        visualTransformation = if (showApiKeySecret) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = secretKeyboardOptions,
+                        trailingIcon = {
+                            IconButton(onClick = { showApiKeySecret = !showApiKeySecret }) {
+                                Icon(
+                                    imageVector = if (showApiKeySecret) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = if (showApiKeySecret) "Hide API Key" else "Reveal API Key"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = f4,
+                        onValueChange = { onUserActivity(); f4 = it },
+                        label = { Text("Access Token") },
+                        visualTransformation = if (showAccessTokenSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = secretKeyboardOptions,
+                        trailingIcon = {
+                            IconButton(onClick = { showAccessTokenSecret = !showAccessTokenSecret }) {
+                                Icon(
+                                    imageVector = if (showAccessTokenSecret) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = if (showAccessTokenSecret) "Hide Access Token" else "Reveal Access Token"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = f5,
+                        onValueChange = { onUserActivity(); f5 = it },
+                        label = { Text("Secret") },
+                        visualTransformation = if (showApiSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = secretKeyboardOptions,
+                        trailingIcon = {
+                            IconButton(onClick = { showApiSecret = !showApiSecret }) {
+                                Icon(
+                                    imageVector = if (showApiSecret) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = if (showApiSecret) "Hide Secret" else "Reveal Secret"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     OutlinedTextField(f6, { onUserActivity(); f6 = it }, label = { Text("Endpoint or URL") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(f7, { onUserActivity(); f7 = it }, label = { Text("Category") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(f2, { onUserActivity(); f2 = it }, label = { Text("Notes") }, minLines = 2, modifier = Modifier.fillMaxWidth())
@@ -311,9 +511,19 @@ fun VaultItemEditorScreen(
                         value = f4,
                         onValueChange = { onUserActivity(); f4 = it },
                         label = { Text("Wi-Fi Password") },
+                        visualTransformation = if (showWifiSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = secretKeyboardOptions,
                         trailingIcon = {
-                            IconButton(onClick = { onUserActivity(); f4 = PasswordGenerator.generate(PasswordOptions(length = 18)) }) {
-                                Icon(Icons.Outlined.AutoFixHigh, contentDescription = "Generate password")
+                            Row {
+                                IconButton(onClick = { showWifiSecret = !showWifiSecret }) {
+                                    Icon(
+                                        imageVector = if (showWifiSecret) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                        contentDescription = if (showWifiSecret) "Hide Wi-Fi Password" else "Reveal Wi-Fi Password"
+                                    )
+                                }
+                                IconButton(onClick = { onUserActivity(); f4 = PasswordGenerator.generate(PasswordOptions(length = 18)) }) {
+                                    Icon(Icons.Outlined.AutoFixHigh, contentDescription = "Generate password")
+                                }
                             }
                         },
                         modifier = Modifier.fillMaxWidth()

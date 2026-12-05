@@ -605,6 +605,86 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("dismiss_csv_error_button").performClick()
         assertTrue(dismissed)
     }
+
+    @Test
+    fun `repository unlock throttling backs off persists resists clock rollback and resets on success`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.deleteDatabase(VaultRoomDatabase.DATABASE_NAME)
+        val prefs = com.example.data.local.VaultPreferencesStore(context)
+        val session = com.example.core.security.VaultSessionManager()
+        val bio = com.example.core.biometric.KeystoreBiometricManager(context)
+        var fakeElapsed = 10_000L
+        var fakeWall = 1_700_000_000_000L
+
+        val repo = com.example.data.repository.VaultRepositoryImpl(
+            context = context,
+            preferencesStore = prefs,
+            sessionManager = session,
+            biometricManager = bio,
+            customOpenHelperFactoryProvider = { FrameworkSQLiteOpenHelperFactory() },
+            elapsedRealtimeProvider = { fakeElapsed },
+            wallTimeProvider = { fakeWall }
+        )
+
+        try {
+            repo.initializeVault("Correct-Master-Pass-12".toCharArray())
+            repo.lockVault()
+
+            // First 3 wrong attempts: no lockout yet
+            repeat(3) {
+                assertFalse(repo.unlockWithMasterPassword("WrongPassword!".toCharArray()))
+                assertEquals(0L, repo.getRemainingUnlockLockoutMillis())
+            }
+
+            // 4th wrong attempt triggers 5s lockout
+            assertFalse(repo.unlockWithMasterPassword("WrongPassword!".toCharArray()))
+            assertEquals(5_000L, repo.getRemainingUnlockLockoutMillis())
+
+            // Even the RIGHT password must fail while locked out
+            assertFalse(repo.unlockWithMasterPassword("Correct-Master-Pass-12".toCharArray()))
+
+            // Backward wall-clock jump does NOT bypass lockout
+            fakeWall -= 3_600_000L
+            assertTrue(repo.getRemainingUnlockLockoutMillis() > 0L)
+            assertFalse(repo.unlockWithMasterPassword("Correct-Master-Pass-12".toCharArray()))
+
+            // Advance monotonic + wall clock past lockout window
+            fakeElapsed += 6_000L
+            fakeWall += 3_610_000L
+            assertEquals(0L, repo.getRemainingUnlockLockoutMillis())
+
+            // Right password now succeeds and resets failed-attempt counter
+            assertTrue(repo.unlockWithMasterPassword("Correct-Master-Pass-12".toCharArray()))
+            assertEquals(0L, repo.getRemainingUnlockLockoutMillis())
+
+            // Subsequent single failure starts fresh from 1 (no immediate lockout)
+            assertFalse(repo.verifyMasterPassword("WrongPassword!".toCharArray()))
+            assertEquals(0L, repo.getRemainingUnlockLockoutMillis())
+        } finally {
+            repo.lockVault()
+            context.deleteDatabase(VaultRoomDatabase.DATABASE_NAME)
+        }
+    }
+
+    @Test
+    fun `clipboard security manager copies sensitive data and clears when generation matches`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = com.example.core.security.ClipboardSecurityManager(context)
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+
+        manager.copySensitive("Secret", "MySecretValue123", clearAfterSeconds = 0)
+        assertEquals("MySecretValue123", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+
+        // Stale generation does not clear current secret
+        manager.clearIfUnchanged(expectedSecret = "MySecretValue123", expectedGeneration = 999999L)
+        assertEquals("MySecretValue123", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+
+        // Clearing with null generation & matching/background state clears clipboard cleanly
+        manager.clearIfUnchanged(expectedSecret = "MySecretValue123", expectedGeneration = null)
+        val remainingText = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString().orEmpty()
+        assertEquals("", remainingText)
+    }
 }
+
 
 

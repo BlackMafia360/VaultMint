@@ -1,21 +1,47 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# VaultMint R8 / ProGuard rules
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Preserve line numbers and SourceFile for crash stack traces without leaking original file names
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Kotlin & Coroutines / Serialization
+-keepattributes *Annotation*,InnerClasses,Signature,EnclosingMethod
+-keepclassmembers class kotlinx.serialization.json.** { *; }
+-keep,includedescriptorclasses class com.example.**$$serializer { *; }
+-keepclassmembers class com.example.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.example.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Room & SQLCipher
+-keep class net.zetetic.** { *; }
+-dontwarn net.zetetic.**
+-keep class * extends androidx.room.RoomDatabase
+-keep @androidx.room.Entity class *
+-dontwarn androidx.room.paging.**
+
+# Retrofit & Moshi (Google Drive REST client)
+-keepattributes Signature,Exceptions
+-keep interface com.example.core.backup.GoogleDriveRestApi { *; }
+-keep @com.squareup.moshi.JsonClass class * { *; }
+-keep class com.example.core.backup.DriveFileItem { *; }
+-keep class com.example.core.backup.DriveFileListResponse { *; }
+-keep class com.example.core.backup.DriveUploadResponse { *; }
+-keep class com.example.core.backup.*JsonAdapter { *; }
+-keep class com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn retrofit2.**
+
+# BouncyCastle (Argon2id + AES/GCM providers)
+-keep class org.bouncycastle.** { *; }
+-dontwarn org.bouncycastle.**
+
+# Google Play Services Auth & ML Kit Barcode Scanning
+-keep class com.google.android.gms.auth.** { *; }
+-keep class com.google.android.gms.common.** { *; }
+-keep class com.google.mlkit.vision.barcode.** { *; }
+-dontwarn com.google.mlkit.**
+-dontwarn com.google.android.gms.**

@@ -1,5 +1,6 @@
 package com.example.features.generator
 
+import android.content.Context
 import java.security.SecureRandom
 import java.util.Locale
 import kotlin.math.log2
@@ -13,7 +14,7 @@ data class PasswordOptions(
 )
 
 data class PassphraseOptions(
-    val wordCount: Int = 5,
+    val wordCount: Int = 6,
     val separator: String = "-",
     val capitalize: Boolean = true,
     val includeNumber: Boolean = false
@@ -39,6 +40,44 @@ object PasswordGenerator {
     private const val SYMBOLS = "!@#$%^&*()-_=+[]{};:,.<>?"
 
     private val secureRandom = SecureRandom()
+    const val EFF_WORDLIST_ASSET_NAME = "eff_large_wordlist.txt"
+
+    @Volatile
+    private var loadedEffWords: List<String>? = null
+
+    fun loadEffWordListFromAssets(context: Context): Int {
+        val parsed = runCatching {
+            context.assets.open(EFF_WORDLIST_ASSET_NAME).bufferedReader().useLines { lines ->
+                parseWordListLines(lines)
+            }
+        }.getOrNull()
+        if (parsed != null && parsed.size >= 100) {
+            loadedEffWords = parsed
+            return parsed.size
+        }
+        return PASSPHRASE_WORDS.size
+    }
+
+    internal fun parseWordListLines(lines: Sequence<String>): List<String> {
+        return lines.mapNotNull { rawLine ->
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) return@mapNotNull null
+            // Support Diceware format ("11111\tword" or "11111 word") and plain one-word-per-line
+            val tokens = trimmed.split('\t', ' ').filter { it.isNotBlank() }
+            val candidate = when {
+                tokens.size >= 2 && tokens.first().all { it.isDigit() } -> tokens[1]
+                tokens.size == 1 -> tokens[0]
+                else -> tokens.lastOrNull()
+            }?.trim()?.lowercase(Locale.US)
+            candidate?.takeIf { it.isNotEmpty() && it.any { ch -> ch.isLetter() } }
+        }.distinct().toList()
+    }
+
+    fun activeWordList(customWordList: List<String>? = null): List<String> {
+        return customWordList?.takeIf { it.isNotEmpty() }
+            ?: loadedEffWords?.takeIf { it.isNotEmpty() }
+            ?: PASSPHRASE_WORDS
+    }
 
     internal val PASSPHRASE_WORDS: List<String> = listOf(
         "acorn", "active", "adapt", "adobe", "aerial", "agate", "agent", "agree",
@@ -148,10 +187,14 @@ object PasswordGenerator {
         return String(chars.toCharArray())
     }
 
-    fun generatePassphrase(options: PassphraseOptions): String {
+    fun generatePassphrase(
+        options: PassphraseOptions,
+        wordList: List<String>? = null
+    ): String {
+        val words = activeWordList(wordList)
         val count = options.wordCount.coerceIn(3, 10)
         val picked = (0 until count).map {
-            val raw = PASSPHRASE_WORDS[secureRandom.nextInt(PASSPHRASE_WORDS.size)]
+            val raw = words[secureRandom.nextInt(words.size)]
             if (options.capitalize) {
                 raw.replaceFirstChar { ch ->
                     if (ch.isLowerCase()) ch.titlecase(Locale.US) else ch.toString()
@@ -169,9 +212,13 @@ object PasswordGenerator {
         return picked.joinToString(separator = options.separator)
     }
 
-    fun estimatePassphraseStrength(options: PassphraseOptions): PasswordStrengthEstimate {
+    fun estimatePassphraseStrength(
+        options: PassphraseOptions,
+        wordList: List<String>? = null
+    ): PasswordStrengthEstimate {
+        val words = activeWordList(wordList)
         val count = options.wordCount.coerceIn(3, 10)
-        var entropy = count * log2(PASSPHRASE_WORDS.size.toDouble())
+        var entropy = count * log2(words.size.toDouble())
         if (options.includeNumber) {
             entropy += log2((10 * count).toDouble())
         }

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudDone
@@ -65,6 +66,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
@@ -83,6 +85,7 @@ import com.example.data.models.BackupSyncState
 import com.example.data.models.ClipboardTimeout
 import com.example.data.models.ThemeMode
 import com.example.data.models.VaultBackupStatus
+import com.example.features.autofill.BrowserTrustAllowlist
 import com.example.ui.components.CsvImportConfirmationDialog
 import com.example.ui.components.CsvImportErrorDialog
 import com.example.ui.components.MasterPasswordPromptDialog
@@ -91,6 +94,11 @@ import com.example.ui.components.VaultCard
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
+
+private enum class PendingSecurityDowngrade {
+    DISABLE_REAUTH,
+    DISABLE_SCREENSHOT_PROTECTION
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -130,6 +138,10 @@ fun SettingsScreen(
     onRefreshDriveHistory: () -> Unit,
     onDownloadDriveBackup: (String, String, Activity?, (IntentSenderRequest) -> Unit) -> Unit,
     trashCount: Int = 0,
+    trustedBrowserCerts: Set<String> = emptySet(),
+    onSetTrustedBrowserCert: (String, String, Boolean) -> Unit = { _, _, _ -> },
+    verifyMasterPassword: suspend (String) -> Boolean = { false },
+    getRemainingLockoutMillis: suspend () -> Long = { 0L },
     onOpenTrash: () -> Unit = {},
     onShowMessage: (String) -> Unit
 ) {
@@ -143,6 +155,54 @@ fun SettingsScreen(
     var pendingExportUri by remember { mutableStateOf<Uri?>(null) }
     var showDriveBackupPasswordPrompt by remember { mutableStateOf(false) }
     var showDisableScreenshotWarning by remember { mutableStateOf(false) }
+    var showTrustedBrowsersDialog by remember { mutableStateOf(false) }
+    var pendingSecurityDowngrade by remember { mutableStateOf<PendingSecurityDowngrade?>(null) }
+    var showDowngradeMasterPasswordPrompt by remember { mutableStateOf(false) }
+    var downgradeAuthError by remember { mutableStateOf<String?>(null) }
+
+    fun applySecurityDowngrade(target: PendingSecurityDowngrade) {
+        when (target) {
+            PendingSecurityDowngrade.DISABLE_REAUTH -> {
+                onSetRequireReauth(false)
+                onShowMessage("Re-auth on reveal disabled.")
+            }
+            PendingSecurityDowngrade.DISABLE_SCREENSHOT_PROTECTION -> {
+                onSetScreenshotProtection(false)
+                onShowMessage("Screenshot protection temporarily disabled.")
+            }
+        }
+    }
+
+    fun requestSecurityDowngradeAuth(target: PendingSecurityDowngrade) {
+        pendingSecurityDowngrade = target
+        downgradeAuthError = null
+        val activity = context as? FragmentActivity
+        if (prefs.biometricEnabled &&
+            biometricCapability == BiometricCapability.AVAILABLE &&
+            activity != null
+        ) {
+            container.biometricManager.showBiometricPrompt(
+                activity = activity,
+                title = "Verify Identity",
+                subtitle = when (target) {
+                    PendingSecurityDowngrade.DISABLE_REAUTH ->
+                        "Authenticate to disable re-auth protection"
+                    PendingSecurityDowngrade.DISABLE_SCREENSHOT_PROTECTION ->
+                        "Authenticate to disable screenshot protection"
+                },
+                negativeButtonText = "Use Master Password",
+                onSuccess = {
+                    pendingSecurityDowngrade = null
+                    applySecurityDowngrade(target)
+                },
+                onError = {
+                    showDowngradeMasterPasswordPrompt = true
+                }
+            )
+        } else {
+            showDowngradeMasterPasswordPrompt = true
+        }
+    }
 
     LaunchedEffect(backupStatus.driveConnected) {
         if (backupStatus.driveConnected) {
@@ -343,9 +403,10 @@ fun SettingsScreen(
             title = { Text("Privacy & Security Architecture") },
             text = {
                 Text(
-                    "• Zero proprietary servers, analytics, or ad SDKs.\n" +
+                    "• Zero proprietary VaultMint servers, analytics, or ad SDKs.\n" +
                         "• Vault database encrypted with SQLCipher + AES-256-GCM.\n" +
                         "• Keys derived locally via Argon2id; Master Password is never stored or transmitted.\n" +
+                        "• 2FA QR codes are scanned locally on-device with Google ML Kit (QR images/codes never leave your phone; Google ML Kit SDK may send minimal anonymized usage/diagnostic telemetry to Google).\n" +
                         "• Google Drive backups use the least-privilege appDataFolder scope and are encrypted before upload.\n" +
                         "• FLAG_SECURE blocks OS screenshots on sensitive screens (hardware cameras cannot be blocked)."
                 )
@@ -371,18 +432,143 @@ fun SettingsScreen(
                 Button(
                     onClick = {
                         showDisableScreenshotWarning = false
-                        onSetScreenshotProtection(false)
-                        onShowMessage("Screenshot protection temporarily disabled.")
+                        requestSecurityDowngradeAuth(PendingSecurityDowngrade.DISABLE_SCREENSHOT_PROTECTION)
                     },
                     modifier = Modifier.testTag("confirm_disable_screenshot_protection")
                 ) {
-                    Text("Disable Temporarily")
+                    Text("Verify & Disable")
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showDisableScreenshotWarning = false }) {
                     Text("Keep Protected")
                 }
+            }
+        )
+    }
+
+    if (showDowngradeMasterPasswordPrompt && pendingSecurityDowngrade != null) {
+        val targetDowngrade = pendingSecurityDowngrade!!
+        MasterPasswordPromptDialog(
+            title = "Verify Master Password",
+            subtitle = when (targetDowngrade) {
+                PendingSecurityDowngrade.DISABLE_REAUTH ->
+                    "Confirm your Master Password before disabling re-auth on secret reveal."
+                PendingSecurityDowngrade.DISABLE_SCREENSHOT_PROTECTION ->
+                    "Confirm your Master Password before disabling screenshot protection."
+            },
+            confirmLabel = "Confirm",
+            errorMessage = downgradeAuthError,
+            onDismiss = {
+                showDowngradeMasterPasswordPrompt = false
+                pendingSecurityDowngrade = null
+                downgradeAuthError = null
+            },
+            onConfirm = { password ->
+                scope.launch {
+                    val remaining = getRemainingLockoutMillis()
+                    if (remaining > 0L) {
+                        val secs = ((remaining + 999L) / 1000L).coerceAtLeast(1L)
+                        downgradeAuthError = "Too many failed attempts. Wait ${secs}s."
+                        return@launch
+                    }
+                    if (verifyMasterPassword(password)) {
+                        showDowngradeMasterPasswordPrompt = false
+                        pendingSecurityDowngrade = null
+                        downgradeAuthError = null
+                        applySecurityDowngrade(targetDowngrade)
+                    } else {
+                        val afterRemaining = getRemainingLockoutMillis()
+                        downgradeAuthError = if (afterRemaining > 0L) {
+                            val secs = ((afterRemaining + 999L) / 1000L).coerceAtLeast(1L)
+                            "Incorrect Master Password. Wait ${secs}s."
+                        } else {
+                            "Incorrect Master Password."
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    if (showTrustedBrowsersDialog) {
+        val installedBrowsers = remember(trustedBrowserCerts, showTrustedBrowsersDialog) {
+            BrowserTrustAllowlist.inspectInstalledKnownBrowsers(context, trustedBrowserCerts)
+        }
+        AlertDialog(
+            onDismissRequest = { showTrustedBrowsersDialog = false },
+            title = { Text("Trusted Browsers for Autofill") },
+            text = {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    item {
+                        Text(
+                            "VaultMint only shares website domain suggestions with browsers whose signing certificate is pinned or explicitly approved by you.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (installedBrowsers.isEmpty()) {
+                        item {
+                            Text(
+                                "No known browsers detected on this device.",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    } else {
+                        items(installedBrowsers, key = { it.packageName }) { info ->
+                            val trusted = info.isPinnedInBuild || info.isUserTrusted
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(info.appLabel, style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            info.packageName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            "SHA-256: ${BrowserTrustAllowlist.formatColonFingerprint(info.certSha256).take(29)}...",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            when {
+                                                info.isPinnedInBuild -> "Status: Pinned in build"
+                                                info.isUserTrusted -> "Status: Approved by you"
+                                                else -> "Status: Untrusted (domain suggestions blocked)"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (trusted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                    Switch(
+                                        checked = trusted,
+                                        enabled = !info.isPinnedInBuild,
+                                        onCheckedChange = { allow ->
+                                            onSetTrustedBrowserCert(info.packageName, info.certSha256, allow)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showTrustedBrowsersDialog = false }) { Text("Close") }
             }
         )
     }
@@ -505,7 +691,14 @@ fun SettingsScreen(
                     }
                     Switch(
                         checked = prefs.requireReauthOnReveal,
-                        onCheckedChange = onSetRequireReauth,
+                        onCheckedChange = { enable ->
+                            if (enable) {
+                                onSetRequireReauth(true)
+                                onShowMessage("Re-auth on reveal enabled.")
+                            } else {
+                                requestSecurityDowngradeAuth(PendingSecurityDowngrade.DISABLE_REAUTH)
+                            }
+                        },
                         modifier = Modifier.testTag("settings_reauth_switch")
                     )
                 }
@@ -929,6 +1122,13 @@ fun SettingsScreen(
                     ) {
                         Text(if (isAutofillEnabled) "Autofill Settings" else "Enable Autofill in Android Settings")
                     }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { showTrustedBrowsersDialog = true },
+                        modifier = Modifier.fillMaxWidth().testTag("configure_trusted_browsers_button")
+                    ) {
+                        Text("Trusted Browsers & Certificates (${trustedBrowserCerts.size})")
+                    }
                 }
             }
         }
@@ -1015,14 +1215,22 @@ private fun ChangeMasterPasswordDialog(
                     onValueChange = { current = it; error = null },
                     label = { Text("Current Master Password") },
                     visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false
+                    ),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = next,
                     onValueChange = { next = it; error = null },
-                    label = { Text("New Master Password (10+ chars)") },
+                    label = { Text("New Master Password (12+ chars)") },
                     visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false
+                    ),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1031,6 +1239,10 @@ private fun ChangeMasterPasswordDialog(
                     onValueChange = { confirm = it; error = null },
                     label = { Text("Confirm New Master Password") },
                     visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false
+                    ),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )

@@ -49,6 +49,7 @@ import com.example.R
 import com.example.VaultMintContainer
 import com.example.core.biometric.BiometricCapability
 import com.example.data.models.DecryptedVaultItem
+import com.example.data.models.VaultCategory
 import com.example.data.models.VaultSecretPayload
 import com.example.ui.components.MasterPasswordPromptDialog
 import com.example.ui.components.SecretFieldRow
@@ -58,6 +59,13 @@ import com.example.ui.theme.MonoSecretStyle
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
+
+private data class PendingDetailAuthAction(
+    val title: String,
+    val subtitle: String,
+    val confirmLabel: String,
+    val onAuthorized: () -> Unit
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -70,6 +78,7 @@ fun VaultItemDetailScreen(
     unlockEpoch: Long,
     loadItem: suspend (String) -> DecryptedVaultItem?,
     verifyMasterPassword: suspend (String) -> Boolean,
+    getRemainingLockoutMillis: suspend () -> Long = { 0L },
     onToggleFavorite: (String, Boolean) -> Unit,
     onToggleRecoveryCodeUsed: (String, Int) -> Unit,
     onCopySecret: (String, String) -> Unit,
@@ -81,7 +90,7 @@ fun VaultItemDetailScreen(
     val scope = rememberCoroutineScope()
     var item by remember { mutableStateOf<DecryptedVaultItem?>(null) }
     val revealedFields = remember { mutableStateMapOf<String, Boolean>() }
-    var pendingRevealKey by remember { mutableStateOf<String?>(null) }
+    var pendingAuthAction by remember { mutableStateOf<PendingDetailAuthAction?>(null) }
     var reauthError by remember { mutableStateOf<String?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
@@ -103,6 +112,40 @@ fun VaultItemDetailScreen(
         }
     }
 
+    fun executeWithReauth(
+        promptSubtitle: String,
+        confirmLabel: String,
+        action: () -> Unit
+    ) {
+        val activity = context as? FragmentActivity
+        if (biometricEnabled && biometricCapability == BiometricCapability.AVAILABLE && activity != null) {
+            container.biometricManager.showBiometricPrompt(
+                activity = activity,
+                title = "Verify Identity",
+                subtitle = promptSubtitle,
+                negativeButtonText = "Use Master Password",
+                onSuccess = { action() },
+                onError = {
+                    reauthError = null
+                    pendingAuthAction = PendingDetailAuthAction(
+                        title = "Verify Identity",
+                        subtitle = promptSubtitle,
+                        confirmLabel = confirmLabel,
+                        onAuthorized = action
+                    )
+                }
+            )
+        } else {
+            reauthError = null
+            pendingAuthAction = PendingDetailAuthAction(
+                title = "Verify Identity",
+                subtitle = promptSubtitle,
+                confirmLabel = confirmLabel,
+                onAuthorized = action
+            )
+        }
+    }
+
     fun requestReveal(fieldKey: String) {
         val currentlyRevealed = revealedFields[fieldKey] == true
         if (currentlyRevealed) {
@@ -113,43 +156,79 @@ fun VaultItemDetailScreen(
             revealedFields[fieldKey] = true
             return
         }
-        val activity = context as? FragmentActivity
-        if (biometricEnabled && biometricCapability == BiometricCapability.AVAILABLE && activity != null) {
-            container.biometricManager.showBiometricPrompt(
-                activity = activity,
-                title = "Verify Identity",
-                subtitle = "Authenticate to reveal protected secret",
-                negativeButtonText = "Use Master Password",
-                onSuccess = { revealedFields[fieldKey] = true },
-                onError = {
-                    reauthError = null
-                    pendingRevealKey = fieldKey
-                }
-            )
-        } else {
-            reauthError = null
-            pendingRevealKey = fieldKey
+        executeWithReauth(
+            promptSubtitle = "Authenticate to reveal protected secret",
+            confirmLabel = "Reveal"
+        ) {
+            revealedFields[fieldKey] = true
         }
     }
 
-    pendingRevealKey?.let { keyToReveal ->
+    fun requestCopy(
+        fieldKey: String?,
+        isSecret: Boolean,
+        label: String,
+        value: String
+    ) {
+        val isAlreadyRevealed = fieldKey != null && revealedFields[fieldKey] == true
+        if (!isSecret || !requireReauthOnReveal || isAlreadyRevealed) {
+            onCopySecret(label, value)
+            return
+        }
+        executeWithReauth(
+            promptSubtitle = "Authenticate to copy hidden $label",
+            confirmLabel = "Copy"
+        ) {
+            onCopySecret(label, value)
+        }
+    }
+
+    fun requestEdit(loaded: DecryptedVaultItem) {
+        val needsGate = requireReauthOnReveal ||
+            loaded.category == VaultCategory.RECOVERY_CODES ||
+            loaded.category == VaultCategory.SECURE_NOTE
+        if (!needsGate) {
+            onEdit(loaded.id)
+            return
+        }
+        executeWithReauth(
+            promptSubtitle = "Authenticate to edit ${loaded.title}",
+            confirmLabel = "Edit"
+        ) {
+            onEdit(loaded.id)
+        }
+    }
+
+    pendingAuthAction?.let { authAction ->
         MasterPasswordPromptDialog(
-            title = stringResource(R.string.reauth_title),
-            subtitle = stringResource(R.string.reauth_subtitle),
-            confirmLabel = "Reveal",
+            title = authAction.title,
+            subtitle = authAction.subtitle,
+            confirmLabel = authAction.confirmLabel,
             errorMessage = reauthError,
             onDismiss = {
-                pendingRevealKey = null
+                pendingAuthAction = null
                 reauthError = null
             },
             onConfirm = { entered ->
                 scope.launch {
+                    val lockoutMs = getRemainingLockoutMillis()
+                    if (lockoutMs > 0L) {
+                        val secs = ((lockoutMs + 999L) / 1000L).coerceAtLeast(1L)
+                        reauthError = "Too many failed attempts. Wait ${secs}s before retrying."
+                        return@launch
+                    }
                     if (verifyMasterPassword(entered)) {
-                        revealedFields[keyToReveal] = true
-                        pendingRevealKey = null
+                        pendingAuthAction = null
                         reauthError = null
+                        authAction.onAuthorized()
                     } else {
-                        reauthError = "Incorrect Master Password."
+                        val nextLockoutMs = getRemainingLockoutMillis()
+                        reauthError = if (nextLockoutMs > 0L) {
+                            val secs = ((nextLockoutMs + 999L) / 1000L).coerceAtLeast(1L)
+                            "Incorrect Master Password. Wait ${secs}s before retrying."
+                        } else {
+                            "Incorrect Master Password."
+                        }
                     }
                 }
             }
@@ -201,7 +280,7 @@ fun VaultItemDetailScreen(
                             )
                         }
                         IconButton(
-                            onClick = { onEdit(loaded.id) },
+                            onClick = { requestEdit(loaded) },
                             modifier = Modifier.testTag("detail_edit_button")
                         ) {
                             Icon(Icons.Outlined.Edit, contentDescription = "Edit")
@@ -252,31 +331,31 @@ fun VaultItemDetailScreen(
 
                 when (val p = loaded.payload) {
                     is VaultSecretPayload.PasswordAccount -> {
-                        SecretFieldRow("Username", p.username, false, true, {}, { onCopySecret("Username", p.username) })
-                        SecretFieldRow("Email", p.email, false, true, {}, { onCopySecret("Email", p.email) })
+                        SecretFieldRow("Username", p.username, false, true, {}, { requestCopy(null, false, "Username", p.username) })
+                        SecretFieldRow("Email", p.email, false, true, {}, { requestCopy(null, false, "Email", p.email) })
                         SecretFieldRow(
                             label = "Password",
                             value = p.password,
                             isSecret = true,
                             isRevealed = revealedFields["password"] == true,
                             onToggleReveal = { requestReveal("password") },
-                            onCopy = { onCopySecret("Password", p.password) }
+                            onCopy = { requestCopy("password", true, "Password", p.password) }
                         )
-                        SecretFieldRow("Website URL", p.websiteUrl, false, true, {}, { onCopySecret("URL", p.websiteUrl) })
-                        SecretFieldRow("Category", p.categoryLabel, false, true, {}, { onCopySecret("Category", p.categoryLabel) })
+                        SecretFieldRow("Website URL", p.websiteUrl, false, true, {}, { requestCopy(null, false, "URL", p.websiteUrl) })
+                        SecretFieldRow("Category", p.categoryLabel, false, true, {}, { requestCopy(null, false, "Category", p.categoryLabel) })
                         SecretFieldRow(
                             label = "Notes",
                             value = p.notes,
                             isSecret = true,
                             isRevealed = revealedFields["notes"] == true,
                             onToggleReveal = { requestReveal("notes") },
-                            onCopy = { onCopySecret("Notes", p.notes) }
+                            onCopy = { requestCopy("notes", true, "Notes", p.notes) }
                         )
                     }
 
                     is VaultSecretPayload.AuthenticatorAccount -> {
-                        SecretFieldRow("Issuer", p.issuer, false, true, {}, { onCopySecret("Issuer", p.issuer) })
-                        SecretFieldRow("Account", p.accountName, false, true, {}, { onCopySecret("Account", p.accountName) })
+                        SecretFieldRow("Issuer", p.issuer, false, true, {}, { requestCopy(null, false, "Issuer", p.issuer) })
+                        SecretFieldRow("Account", p.accountName, false, true, {}, { requestCopy(null, false, "Account", p.accountName) })
                         if (p.folderName.isNotBlank()) {
                             SecretFieldRow("Folder", p.folderName, false, true, {}, {})
                         }
@@ -286,7 +365,7 @@ fun VaultItemDetailScreen(
                             isSecret = true,
                             isRevealed = revealedFields["totp_secret"] == true,
                             onToggleReveal = { requestReveal("totp_secret") },
-                            onCopy = { onCopySecret("TOTP Secret", p.secretBase32) }
+                            onCopy = { requestCopy("totp_secret", true, "TOTP Secret", p.secretBase32) }
                         )
                         SecretFieldRow(
                             label = "TOTP Configuration",
@@ -340,7 +419,9 @@ fun VaultItemDetailScreen(
                                         )
                                     }
                                     if (revealed) {
-                                        TextButton(onClick = { onCopySecret("Recovery Code", entry.code) }) {
+                                        TextButton(onClick = {
+                                            requestCopy("recovery_codes", true, "Recovery Code", entry.code)
+                                        }) {
                                             Text("Copy")
                                         }
                                     }
@@ -353,7 +434,7 @@ fun VaultItemDetailScreen(
                             isSecret = true,
                             isRevealed = revealedFields["notes"] == true,
                             onToggleReveal = { requestReveal("notes") },
-                            onCopy = { onCopySecret("Notes", p.notes) }
+                            onCopy = { requestCopy("notes", true, "Notes", p.notes) }
                         )
                     }
 
@@ -364,7 +445,7 @@ fun VaultItemDetailScreen(
                             isSecret = true,
                             isRevealed = revealedFields["api_key"] == true,
                             onToggleReveal = { requestReveal("api_key") },
-                            onCopy = { onCopySecret("API Key", p.apiKey) }
+                            onCopy = { requestCopy("api_key", true, "API Key", p.apiKey) }
                         )
                         SecretFieldRow(
                             label = "Access Token",
@@ -372,7 +453,7 @@ fun VaultItemDetailScreen(
                             isSecret = true,
                             isRevealed = revealedFields["access_token"] == true,
                             onToggleReveal = { requestReveal("access_token") },
-                            onCopy = { onCopySecret("Access Token", p.accessToken) }
+                            onCopy = { requestCopy("access_token", true, "Access Token", p.accessToken) }
                         )
                         SecretFieldRow(
                             label = "Secret",
@@ -380,17 +461,17 @@ fun VaultItemDetailScreen(
                             isSecret = true,
                             isRevealed = revealedFields["secret"] == true,
                             onToggleReveal = { requestReveal("secret") },
-                            onCopy = { onCopySecret("Secret", p.secret) }
+                            onCopy = { requestCopy("secret", true, "Secret", p.secret) }
                         )
-                        SecretFieldRow("Endpoint / URL", p.endpointUrl, false, true, {}, { onCopySecret("Endpoint", p.endpointUrl) })
-                        SecretFieldRow("Category", p.categoryLabel, false, true, {}, { onCopySecret("Category", p.categoryLabel) })
+                        SecretFieldRow("Endpoint / URL", p.endpointUrl, false, true, {}, { requestCopy(null, false, "Endpoint", p.endpointUrl) })
+                        SecretFieldRow("Category", p.categoryLabel, false, true, {}, { requestCopy(null, false, "Category", p.categoryLabel) })
                         SecretFieldRow(
                             label = "Notes",
                             value = p.notes,
                             isSecret = true,
                             isRevealed = revealedFields["notes"] == true,
                             onToggleReveal = { requestReveal("notes") },
-                            onCopy = { onCopySecret("Notes", p.notes) }
+                            onCopy = { requestCopy("notes", true, "Notes", p.notes) }
                         )
                     }
 
@@ -402,19 +483,19 @@ fun VaultItemDetailScreen(
                             isSecret = true,
                             isRevealed = revealedFields["note_content"] == true,
                             onToggleReveal = { requestReveal("note_content") },
-                            onCopy = { onCopySecret("Secure Note", p.content) }
+                            onCopy = { requestCopy("note_content", true, "Secure Note", p.content) }
                         )
                     }
 
                     is VaultSecretPayload.WifiNetwork -> {
-                        SecretFieldRow("Network Name (SSID)", p.networkName, false, true, {}, { onCopySecret("SSID", p.networkName) })
+                        SecretFieldRow("Network Name (SSID)", p.networkName, false, true, {}, { requestCopy(null, false, "SSID", p.networkName) })
                         SecretFieldRow(
                             label = "Wi-Fi Password",
                             value = p.password,
                             isSecret = true,
                             isRevealed = revealedFields["wifi_pass"] == true,
                             onToggleReveal = { requestReveal("wifi_pass") },
-                            onCopy = { onCopySecret("Wi-Fi Password", p.password) }
+                            onCopy = { requestCopy("wifi_pass", true, "Wi-Fi Password", p.password) }
                         )
                         SecretFieldRow("Security Type", p.securityType, false, true, {}, {})
                         SecretFieldRow(
@@ -423,20 +504,20 @@ fun VaultItemDetailScreen(
                             isSecret = true,
                             isRevealed = revealedFields["notes"] == true,
                             onToggleReveal = { requestReveal("notes") },
-                            onCopy = { onCopySecret("Notes", p.notes) }
+                            onCopy = { requestCopy("notes", true, "Notes", p.notes) }
                         )
                     }
 
                     is VaultSecretPayload.PersonalInfo -> {
-                        SecretFieldRow("Full Name", p.fullName, false, true, {}, { onCopySecret("Name", p.fullName) })
-                        SecretFieldRow("Email", p.email, false, true, {}, { onCopySecret("Email", p.email) })
+                        SecretFieldRow("Full Name", p.fullName, false, true, {}, { requestCopy(null, false, "Name", p.fullName) })
+                        SecretFieldRow("Email", p.email, false, true, {}, { requestCopy(null, false, "Email", p.email) })
                         SecretFieldRow(
                             label = "Phone",
                             value = p.phone,
                             isSecret = true,
                             isRevealed = revealedFields["phone"] == true,
                             onToggleReveal = { requestReveal("phone") },
-                            onCopy = { onCopySecret("Phone", p.phone) }
+                            onCopy = { requestCopy("phone", true, "Phone", p.phone) }
                         )
                         SecretFieldRow(
                             label = "Address",
@@ -444,7 +525,7 @@ fun VaultItemDetailScreen(
                             isSecret = true,
                             isRevealed = revealedFields["address"] == true,
                             onToggleReveal = { requestReveal("address") },
-                            onCopy = { onCopySecret("Address", p.address) }
+                            onCopy = { requestCopy("address", true, "Address", p.address) }
                         )
                         SecretFieldRow(
                             label = "Additional Info",
@@ -452,7 +533,7 @@ fun VaultItemDetailScreen(
                             isSecret = true,
                             isRevealed = revealedFields["extra"] == true,
                             onToggleReveal = { requestReveal("extra") },
-                            onCopy = { onCopySecret("Info", p.additionalInfo) }
+                            onCopy = { requestCopy("extra", true, "Info", p.additionalInfo) }
                         )
                     }
                 }

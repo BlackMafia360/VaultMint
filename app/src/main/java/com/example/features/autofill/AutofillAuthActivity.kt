@@ -22,13 +22,22 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -36,7 +45,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
@@ -58,7 +70,11 @@ class AutofillAuthActivity : FragmentActivity() {
 
         val app = application as VaultMintApplication
         val domain = intent.getStringExtra(EXTRA_DOMAIN).orEmpty()
+        val domainTrustedInitially = intent.getBooleanExtra(EXTRA_DOMAIN_TRUSTED, false)
         val pkg = intent.getStringExtra(EXTRA_PACKAGE).orEmpty()
+        val certSha256 = intent.getStringExtra(EXTRA_CERT_SHA256).orEmpty().ifBlank {
+            BrowserTrustAllowlist.getPackageSigningCertSha256(this, pkg).orEmpty()
+        }
         val usernameId: AutofillId? = getAutofillIdExtra(EXTRA_USERNAME_ID)
         val passwordId: AutofillId? = getAutofillIdExtra(EXTRA_PASSWORD_ID)
         val otpId: AutofillId? = getAutofillIdExtra(EXTRA_OTP_ID)
@@ -77,11 +93,20 @@ class AutofillAuthActivity : FragmentActivity() {
                 AutofillAuthScreen(
                     app = app,
                     domain = domain,
+                    domainTrustedInitially = domainTrustedInitially,
                     pkg = pkg,
+                    certSha256 = certSha256,
                     isOtpRequest = otpId != null && passwordId == null,
                     hasOtpField = otpId != null,
                     hasPasswordOrUserField = usernameId != null || passwordId != null,
-                    onCredentialPicked = { item ->
+                    onCredentialPicked = { item, rememberNativeAppLink ->
+                        if (rememberNativeAppLink && pkg.isNotBlank() && certSha256.isNotBlank()) {
+                            app.container.preferencesStore.addLinkedAppBinding(
+                                itemId = item.id,
+                                packageName = pkg,
+                                certSha256 = certSha256
+                            )
+                        }
                         deliverAutofillDataset(item, usernameId, passwordId, otpId)
                     },
                     onCancel = {
@@ -183,50 +208,160 @@ class AutofillAuthActivity : FragmentActivity() {
 
     companion object {
         const val EXTRA_DOMAIN = "extra_domain"
+        const val EXTRA_DOMAIN_TRUSTED = "extra_domain_trusted"
         const val EXTRA_PACKAGE = "extra_package"
+        const val EXTRA_CERT_SHA256 = "extra_cert_sha256"
         const val EXTRA_USERNAME_ID = "extra_username_id"
         const val EXTRA_PASSWORD_ID = "extra_password_id"
         const val EXTRA_OTP_ID = "extra_otp_id"
     }
 }
 
+private data class AutofillCandidatePartitions(
+    val verifiedMatches: List<DecryptedVaultItem>,
+    val otherSearchableItems: List<DecryptedVaultItem>
+)
+
 @Composable
 private fun AutofillAuthScreen(
     app: VaultMintApplication,
     domain: String,
+    domainTrustedInitially: Boolean,
     pkg: String,
+    certSha256: String,
     isOtpRequest: Boolean,
     hasOtpField: Boolean,
     hasPasswordOrUserField: Boolean,
-    onCredentialPicked: (DecryptedVaultItem) -> Unit,
+    onCredentialPicked: suspend (DecryptedVaultItem, Boolean) -> Unit,
     onCancel: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var password by remember { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
-    var unlockedMatches by remember { mutableStateOf<List<DecryptedVaultItem>?>(null) }
+    var domainTrusted by remember { mutableStateOf(domainTrustedInitially) }
+    var partitions by remember { mutableStateOf<AutofillCandidatePartitions?>(null) }
+    var pendingUnverifiedConfirm by remember { mutableStateOf<DecryptedVaultItem?>(null) }
+    var rememberNativeLink by remember { mutableStateOf(false) }
 
-    suspend fun loadCandidateMatches(): List<DecryptedVaultItem> {
+    suspend fun loadCandidatePartitions(isTrusted: Boolean): AutofillCandidatePartitions {
         val all = app.container.vaultRepository.getAllDecryptedItems()
-        val result = mutableListOf<DecryptedVaultItem>()
+        val linkedBindings = app.container.preferencesStore.getLinkedAppBindings()
+        val trustedDomain = if (isTrusted) domain else null
+
+        val verified = mutableListOf<DecryptedVaultItem>()
+        val allEligible = mutableListOf<DecryptedVaultItem>()
+
         if (hasOtpField) {
-            val matched2Fa = VaultMintAutofillService.filterMatchingAuthenticators(all, domain, pkg)
-            val all2Fa = all.filter { it.payload is VaultSecretPayload.AuthenticatorAccount }
-            result.addAll((matched2Fa + all2Fa).distinctBy { it.id })
+            verified += VaultMintAutofillService.filterMatchingAuthenticators(
+                items = all,
+                trustedWebDomain = trustedDomain,
+                packageName = pkg,
+                certSha256 = certSha256,
+                linkedAppBindings = linkedBindings
+            )
+            allEligible += all.filter { it.payload is VaultSecretPayload.AuthenticatorAccount }
         }
         if (hasPasswordOrUserField) {
-            val matchedPw = VaultMintAutofillService.filterMatchingAccounts(all, domain, pkg)
-            val allPw = all.filter { it.payload is VaultSecretPayload.PasswordAccount }
-            result.addAll((matchedPw + allPw).distinctBy { it.id })
+            verified += VaultMintAutofillService.filterMatchingAccounts(
+                items = all,
+                trustedWebDomain = trustedDomain,
+                packageName = pkg,
+                certSha256 = certSha256,
+                linkedAppBindings = linkedBindings
+            )
+            allEligible += all.filter { it.payload is VaultSecretPayload.PasswordAccount }
         }
-        return result.distinctBy { it.id }
+
+        val uniqueVerified = verified.distinctBy { it.id }
+        val verifiedIds = uniqueVerified.map { it.id }.toSet()
+        val others = allEligible.distinctBy { it.id }.filterNot { it.id in verifiedIds }
+        return AutofillCandidatePartitions(
+            verifiedMatches = uniqueVerified,
+            otherSearchableItems = others
+        )
     }
 
     LaunchedEffect(Unit) {
         if (app.container.sessionManager.isUnlocked()) {
-            unlockedMatches = loadCandidateMatches()
+            partitions = loadCandidatePartitions(domainTrusted)
         }
+    }
+
+    pendingUnverifiedConfirm?.let { candidate ->
+        val targetLabel = buildString {
+            if (domain.isNotBlank()) {
+                append(domain)
+                if (!domainTrusted) append(" (unverified browser)")
+            } else if (pkg.isNotBlank()) {
+                append(pkg)
+            } else {
+                append("this app")
+            }
+        }
+        val canRememberNativeApp = domain.isBlank() && pkg.isNotBlank() && certSha256.isNotBlank()
+
+        AlertDialog(
+            onDismissRequest = {
+                pendingUnverifiedConfirm = null
+                rememberNativeLink = false
+            },
+            icon = {
+                Icon(
+                    imageVector = Icons.Outlined.WarningAmber,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text("Confirm Unmatched Autofill") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "\"${candidate.title}\" does not match $targetLabel. Only fill this secret if you are sure you trust this destination.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    if (canRememberNativeApp) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Checkbox(
+                                checked = rememberNativeLink,
+                                onCheckedChange = { rememberNativeLink = it },
+                                modifier = Modifier.testTag("remember_native_app_link_checkbox")
+                            )
+                            Text(
+                                text = "Remember link for $pkg (verified certificate)",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val shouldLink = rememberNativeLink && canRememberNativeApp
+                        pendingUnverifiedConfirm = null
+                        rememberNativeLink = false
+                        scope.launch { onCredentialPicked(candidate, shouldLink) }
+                    },
+                    modifier = Modifier.testTag("confirm_unverified_autofill_button")
+                ) {
+                    Text("Fill Anyway")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        pendingUnverifiedConfirm = null
+                        rememberNativeLink = false
+                    }
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     Scaffold { padding ->
@@ -242,20 +377,35 @@ private fun AutofillAuthScreen(
                 style = MaterialTheme.typography.headlineMedium
             )
             Text(
-                text = "Target: ${domain.ifBlank { pkg.ifBlank { "App Form" } }}",
+                text = when {
+                    domain.isNotBlank() && domainTrusted -> "Verified site: $domain ($pkg)"
+                    domain.isNotBlank() && !domainTrusted -> "Unverified browser domain: $domain ($pkg)"
+                    pkg.isNotBlank() -> "Target app: $pkg"
+                    else -> "Target: App Form"
+                },
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (domain.isNotBlank() && !domainTrusted) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
             )
 
-            val matches = unlockedMatches
-            if (matches == null) {
+            val loadedPartitions = partitions
+            if (loadedPartitions == null) {
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it; error = null },
                     label = { Text("Master Password") },
                     visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false
+                    ),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("autofill_master_password_input")
                 )
                 error?.let {
                     Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -267,13 +417,25 @@ private fun AutofillAuthScreen(
                     Button(
                         onClick = {
                             scope.launch {
+                                val lockoutMs = app.container.vaultRepository.getRemainingUnlockLockoutMillis()
+                                if (lockoutMs > 0L) {
+                                    val secs = ((lockoutMs + 999L) / 1000L).coerceAtLeast(1L)
+                                    error = "Too many failed attempts. Try again in ${secs}s."
+                                    return@launch
+                                }
                                 val chars = password.toCharArray()
                                 password = ""
                                 val ok = app.container.vaultRepository.unlockWithMasterPassword(chars)
                                 if (ok) {
-                                    unlockedMatches = loadCandidateMatches()
+                                    partitions = loadCandidatePartitions(domainTrusted)
                                 } else {
-                                    error = "Incorrect Master Password."
+                                    val nextLockoutMs = app.container.vaultRepository.getRemainingUnlockLockoutMillis()
+                                    error = if (nextLockoutMs > 0L) {
+                                        val secs = ((nextLockoutMs + 999L) / 1000L).coerceAtLeast(1L)
+                                        "Incorrect Master Password. Wait ${secs}s before retrying."
+                                    } else {
+                                        "Incorrect Master Password."
+                                    }
                                 }
                             }
                         },
@@ -283,74 +445,188 @@ private fun AutofillAuthScreen(
                     }
                 }
             } else {
-                if (matches.size > 4) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        label = { Text("Search account, folder, or service") },
-                        singleLine = true,
+                if (domain.isNotBlank() && !domainTrusted && pkg in BrowserTrustAllowlist.KNOWN_BROWSER_PACKAGES && certSha256.isNotBlank()) {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
                         modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                val q = searchQuery.trim().lowercase()
-                val visibleMatches = remember(matches, q) {
-                    if (q.isEmpty()) matches
-                    else matches.filter { item ->
-                        val folder = (item.payload as? VaultSecretPayload.AuthenticatorAccount)?.folderName.orEmpty()
-                        item.title.lowercase().contains(q) ||
-                            item.subtitle.lowercase().contains(q) ||
-                            folder.lowercase().contains(q)
-                    }
-                }
-
-                if (visibleMatches.isEmpty()) {
-                    Text("No matching saved accounts found.", style = MaterialTheme.typography.bodyMedium)
-                    OutlinedButton(onClick = onCancel) { Text("Close") }
-                } else {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        items(visibleMatches, key = { it.id }) { item ->
-                            val authPayload = item.payload as? VaultSecretPayload.AuthenticatorAccount
-                            Card(
-                                onClick = { onCredentialPicked(item) },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.padding(16.dp)) {
-                                    Text(item.title, style = MaterialTheme.typography.titleMedium)
-                                    Spacer(Modifier.height(4.dp))
-                                    val sub = buildString {
-                                        append(item.subtitle.ifBlank { "Account" })
-                                        if (authPayload != null && authPayload.folderName.isNotBlank()) {
-                                            append(" • ${authPayload.folderName}")
-                                        }
-                                    }
-                                    Text(
-                                        text = sub,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    if (authPayload != null) {
-                                        val code = runCatching {
-                                            TotpEngine.generateCode(
-                                                secretBase32 = authPayload.secretBase32,
-                                                periodSeconds = authPayload.periodSeconds,
-                                                digits = authPayload.digits,
-                                                algorithm = authPayload.algorithm
-                                            ).code
-                                        }.getOrNull()
-                                        if (code != null) {
-                                            Spacer(Modifier.height(6.dp))
-                                            Text(
-                                                text = code,
-                                                style = MonoCodeStyle,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "This browser certificate is not trusted yet, so \"$domain\" is not auto-matched.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Text(
+                                text = "SHA-256: ${BrowserTrustAllowlist.formatColonFingerprint(certSha256).take(29)}...",
+                                style = MonoCodeStyle,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            TextButton(
+                                onClick = {
+                                    scope.launch {
+                                        app.container.preferencesStore.setTrustedBrowserCert(pkg, certSha256, true)
+                                        domainTrusted = true
+                                        partitions = loadCandidatePartitions(isTrusted = true)
                                     }
                                 }
+                            ) {
+                                Text("Trust This Browser & Match")
                             }
                         }
                     }
+                }
+
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    label = { Text("Search all vault items (manual override)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("autofill_manual_search_input")
+                )
+
+                val q = searchQuery.trim().lowercase()
+                val visibleVerified = remember(loadedPartitions.verifiedMatches, q) {
+                    if (q.isEmpty()) loadedPartitions.verifiedMatches
+                    else loadedPartitions.verifiedMatches.filter { matchesSearchQuery(it, q) }
+                }
+                val visibleOthers = remember(loadedPartitions.otherSearchableItems, q) {
+                    if (q.isEmpty()) emptyList()
+                    else loadedPartitions.otherSearchableItems.filter { matchesSearchQuery(it, q) }
+                }
+
+                if (visibleVerified.isEmpty() && visibleOthers.isEmpty()) {
+                    Text(
+                        text = if (q.isEmpty()) {
+                            "No verified matches for this target. Use search above if you want to manually select another entry."
+                        } else {
+                            "No saved entries match \"$searchQuery\"."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(onClick = onCancel) { Text("Close") }
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (visibleVerified.isNotEmpty()) {
+                            item {
+                                Text(
+                                    text = "Verified Matches",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            items(visibleVerified, key = { "v_${it.id}" }) { item ->
+                                AutofillCandidateCard(
+                                    item = item,
+                                    isVerified = true,
+                                    onClick = { scope.launch { onCredentialPicked(item, false) } }
+                                )
+                            }
+                        }
+
+                        if (visibleOthers.isNotEmpty()) {
+                            item {
+                                Text(
+                                    text = "Other Vault Items (Unverified — Confirmation Required)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                            items(visibleOthers, key = { "u_${it.id}" }) { item ->
+                                AutofillCandidateCard(
+                                    item = item,
+                                    isVerified = false,
+                                    onClick = {
+                                        rememberNativeLink = false
+                                        pendingUnverifiedConfirm = item
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun matchesSearchQuery(item: DecryptedVaultItem, queryLower: String): Boolean {
+    val folder = (item.payload as? VaultSecretPayload.AuthenticatorAccount)?.folderName.orEmpty()
+    val url = (item.payload as? VaultSecretPayload.PasswordAccount)?.websiteUrl.orEmpty()
+    return item.title.lowercase().contains(queryLower) ||
+        item.subtitle.lowercase().contains(queryLower) ||
+        folder.lowercase().contains(queryLower) ||
+        url.lowercase().contains(queryLower)
+}
+
+@Composable
+private fun AutofillCandidateCard(
+    item: DecryptedVaultItem,
+    isVerified: Boolean,
+    onClick: () -> Unit
+) {
+    val authPayload = item.payload as? VaultSecretPayload.AuthenticatorAccount
+    val passwordPayload = item.payload as? VaultSecretPayload.PasswordAccount
+    Card(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("autofill_candidate_${item.id}")
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = if (isVerified) Icons.Outlined.VerifiedUser else Icons.Outlined.WarningAmber,
+                    contentDescription = if (isVerified) "Verified Match" else "Unverified Item",
+                    tint = if (isVerified) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            val sub = buildString {
+                append(item.subtitle.ifBlank { "Account" })
+                if (passwordPayload != null && passwordPayload.websiteUrl.isNotBlank()) {
+                    append(" • ${passwordPayload.websiteUrl}")
+                }
+                if (authPayload != null && authPayload.folderName.isNotBlank()) {
+                    append(" • ${authPayload.folderName}")
+                }
+            }
+            Text(
+                text = sub,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (authPayload != null) {
+                val code = runCatching {
+                    TotpEngine.generateCode(
+                        secretBase32 = authPayload.secretBase32,
+                        periodSeconds = authPayload.periodSeconds,
+                        digits = authPayload.digits,
+                        algorithm = authPayload.algorithm
+                    ).code
+                }.getOrNull()
+                if (code != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = code,
+                        style = MonoCodeStyle,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
         }

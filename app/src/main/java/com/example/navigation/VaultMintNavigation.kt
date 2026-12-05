@@ -79,7 +79,8 @@ data class ItemDetailRoute(val itemId: String)
 @Serializable
 data class ItemEditorRoute(
     val itemId: String? = null,
-    val initialCategoryName: String = VaultCategory.PASSWORD.name
+    val initialCategoryName: String = VaultCategory.PASSWORD.name,
+    val preAuthenticated: Boolean = false
 )
 
 @Serializable
@@ -358,6 +359,7 @@ private fun UnlockedVaultShell(
                         val pendingRestore by viewModel.pendingRestore.collectAsStateWithLifecycle()
                         val pendingCsvImport by viewModel.pendingCsvImport.collectAsStateWithLifecycle()
                         val trashSummaries by viewModel.trashSummaries.collectAsStateWithLifecycle()
+                        val trustedBrowserCerts by viewModel.trustedBrowserCerts.collectAsStateWithLifecycle()
 
                         SettingsScreen(
                             container = container,
@@ -395,6 +397,10 @@ private fun UnlockedVaultShell(
                             onRefreshDriveHistory = { viewModel.refreshDriveBackupHistory(quiet = true) },
                             onDownloadDriveBackup = viewModel::downloadDriveBackupForRestore,
                             trashCount = trashSummaries.size,
+                            trustedBrowserCerts = trustedBrowserCerts,
+                            onSetTrustedBrowserCert = viewModel::setTrustedBrowserCert,
+                            verifyMasterPassword = viewModel::verifyMasterPassword,
+                            getRemainingLockoutMillis = viewModel::getRemainingUnlockLockoutMillis,
                             onOpenTrash = { navController.navigate(TrashRoute) },
                             onShowMessage = viewModel::showMessage
                         )
@@ -428,11 +434,12 @@ private fun UnlockedVaultShell(
                             unlockEpoch = unlockEpoch,
                             loadItem = viewModel::loadDecryptedItem,
                             verifyMasterPassword = viewModel::verifyMasterPassword,
+                            getRemainingLockoutMillis = viewModel::getRemainingUnlockLockoutMillis,
                             onToggleFavorite = viewModel::toggleFavorite,
                             onToggleRecoveryCodeUsed = viewModel::toggleRecoveryCodeUsed,
                             onCopySecret = viewModel::copySecret,
                             onEdit = { id ->
-                                navController.navigate(ItemEditorRoute(itemId = id))
+                                navController.navigate(ItemEditorRoute(itemId = id, preAuthenticated = true))
                             },
                             onDelete = { id ->
                                 viewModel.deleteItem(id) {
@@ -451,10 +458,19 @@ private fun UnlockedVaultShell(
                             VaultCategory.valueOf(args.initialCategoryName)
                         }.getOrDefault(VaultCategory.PASSWORD)
                         val authFolders by viewModel.authFolders.collectAsStateWithLifecycle()
+                        val securityPrefs by viewModel.securityPrefs.collectAsStateWithLifecycle()
+                        val biometricCapability by viewModel.biometricCapability.collectAsStateWithLifecycle()
 
                         VaultItemEditorScreen(
                             existingItemId = args.itemId,
                             initialCategory = initialCategory,
+                            preAuthenticated = args.preAuthenticated,
+                            requireReauthOnReveal = securityPrefs.requireReauthOnReveal,
+                            biometricEnabled = securityPrefs.biometricEnabled,
+                            biometricCapability = biometricCapability,
+                            container = container,
+                            verifyMasterPassword = viewModel::verifyMasterPassword,
+                            getRemainingLockoutMillis = viewModel::getRemainingUnlockLockoutMillis,
                             availableAuthFolders = authFolders,
                             findReusedPasswordServices = viewModel::findReusedPasswordServices,
                             onUserActivity = viewModel::recordActivity,

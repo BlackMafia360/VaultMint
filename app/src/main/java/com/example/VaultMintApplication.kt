@@ -42,6 +42,10 @@ class VaultMintApplication : Application(), DefaultLifecycleObserver {
         super<Application>.onCreate()
         container = VaultMintContainer(this)
 
+        appScope.launch(Dispatchers.IO) {
+            com.example.features.generator.PasswordGenerator.loadEffWordListFromAssets(this@VaultMintApplication)
+        }
+
         appScope.launch {
             val initialized = container.vaultRepository.isVaultInitialized()
             if (!initialized) {
