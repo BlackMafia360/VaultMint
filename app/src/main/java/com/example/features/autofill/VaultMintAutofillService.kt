@@ -34,6 +34,15 @@ data class ParsedAutofillFields(
     val packageName: String? = null
 )
 
+internal data class UnlockedFillPlan(
+    val matchedAccounts: List<DecryptedVaultItem>,
+    val passwordPickerTargetId: AutofillId?,
+    val passwordPickerRequestCode: Int,
+    val matchedAuthenticators: List<DecryptedVaultItem>,
+    val includeOtpPicker: Boolean,
+    val otpPickerRequestCode: Int
+)
+
 object AssistStructureParser {
     private val OTP_KEYWORDS = listOf(
         "smsotp", "otp", "totp", "2fa", "mfa", "one-time-code", "onetimecode",
@@ -192,6 +201,7 @@ class VaultMintAutofillService : AutofillService() {
 
             val userTrustedBrowsers = app.container.preferencesStore.getTrustedBrowserCerts()
             val linkedBindings = app.container.preferencesStore.getLinkedAppBindings()
+            val linkedWebBindings = app.container.preferencesStore.getLinkedWebBindings()
             val callingCertSha256 = BrowserTrustAllowlist.getPackageSigningCertSha256(
                 this@VaultMintAutofillService,
                 fields.packageName
@@ -205,17 +215,18 @@ class VaultMintAutofillService : AutofillService() {
             val trustedWebDomain = if (domainTrusted) fields.webDomain else null
 
             // Always require authentication before exposing credentials:
-            // If locked, return an auth-gated FillResponse pointing to AutofillAuthActivity.
+            // If locked, return a FillResponse-level auth prompt pointing to AutofillAuthActivity.
             if (!app.container.sessionManager.isUnlocked()) {
                 val authIntent = buildAuthPickerIntent(
                     fields = fields,
                     domainTrusted = domainTrusted,
-                    callingCertSha256 = callingCertSha256
+                    callingCertSha256 = callingCertSha256,
+                    returnFillResponse = true
                 )
                 val flags = PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_MUTABLE
                 val pendingIntent = PendingIntent.getActivity(
                     this@VaultMintAutofillService,
-                    1001,
+                    REQUEST_CODE_LOCKED_AUTH,
                     authIntent,
                     flags
                 )
@@ -236,38 +247,41 @@ class VaultMintAutofillService : AutofillService() {
             }
 
             val allItems = app.container.vaultRepository.getAllDecryptedItems()
+            val plan = computeUnlockedFillPlan(
+                allItems = allItems,
+                fields = fields,
+                trustedWebDomain = trustedWebDomain,
+                callingCertSha256 = callingCertSha256,
+                linkedAppBindings = linkedBindings,
+                linkedWebBindings = linkedWebBindings
+            )
             val responseBuilder = FillResponse.Builder()
             var datasetCount = 0
 
-            if (fields.usernameId != null || fields.passwordId != null) {
-                val matches = filterMatchingAccounts(
-                    items = allItems,
-                    trustedWebDomain = trustedWebDomain,
-                    packageName = fields.packageName,
-                    certSha256 = callingCertSha256,
-                    linkedAppBindings = linkedBindings
-                )
-                matches.take(8).forEach { item ->
-                    val account = item.payload as? VaultSecretPayload.PasswordAccount ?: return@forEach
-                    val dataset = buildPasswordDataset(item.title, account, fields)
-                    if (dataset != null) {
-                        responseBuilder.addDataset(dataset)
-                        datasetCount++
-                    }
+            plan.matchedAccounts.forEach { item ->
+                val account = item.payload as? VaultSecretPayload.PasswordAccount ?: return@forEach
+                val dataset = buildPasswordDataset(item.title, account, fields)
+                if (dataset != null) {
+                    responseBuilder.addDataset(dataset)
+                    datasetCount++
                 }
             }
 
-            fields.otpId?.let { otpAutofillId ->
-                val all2Fa = allItems.filter { it.payload is VaultSecretPayload.AuthenticatorAccount }
-                val matched2Fa = filterMatchingAuthenticators(
-                    items = allItems,
-                    trustedWebDomain = trustedWebDomain,
-                    packageName = fields.packageName,
-                    certSha256 = callingCertSha256,
-                    linkedAppBindings = linkedBindings
+            if (plan.passwordPickerTargetId != null) {
+                val pickerDataset = buildAuthenticatedPickerDataset(
+                    label = "Search VaultMint...",
+                    fields = fields,
+                    domainTrusted = domainTrusted,
+                    callingCertSha256 = callingCertSha256,
+                    targetId = plan.passwordPickerTargetId,
+                    requestCode = plan.passwordPickerRequestCode
                 )
+                responseBuilder.addDataset(pickerDataset)
+                datasetCount++
+            }
 
-                matched2Fa.take(6).forEach { item ->
+            fields.otpId?.let { otpAutofillId ->
+                plan.matchedAuthenticators.forEach { item ->
                     val auth = item.payload as? VaultSecretPayload.AuthenticatorAccount ?: return@forEach
                     val dataset = buildOtpDataset(item.title, auth, otpAutofillId)
                     if (dataset != null) {
@@ -276,31 +290,14 @@ class VaultMintAutofillService : AutofillService() {
                     }
                 }
 
-                // Offer authenticated VaultMint picker instead of exposing unrelated 2FA codes
-                if (all2Fa.isNotEmpty()) {
+                if (plan.includeOtpPicker) {
                     val pickerDataset = buildAuthenticatedPickerDataset(
                         label = "Search VaultMint 2FA codes...",
                         fields = fields,
                         domainTrusted = domainTrusted,
                         callingCertSha256 = callingCertSha256,
-                        targetId = otpAutofillId
-                    )
-                    responseBuilder.addDataset(pickerDataset)
-                    datasetCount++
-                }
-            }
-
-            // If no automatic match was found for a password/username form, still let user
-            // open the authenticated VaultMint picker to inspect warnings or link the app.
-            if (datasetCount == 0) {
-                val fallbackTargetId = fields.passwordId ?: fields.usernameId ?: fields.otpId
-                if (fallbackTargetId != null && allItems.isNotEmpty()) {
-                    val pickerDataset = buildAuthenticatedPickerDataset(
-                        label = "Search VaultMint...",
-                        fields = fields,
-                        domainTrusted = domainTrusted,
-                        callingCertSha256 = callingCertSha256,
-                        targetId = fallbackTargetId
+                        targetId = otpAutofillId,
+                        requestCode = plan.otpPickerRequestCode
                     )
                     responseBuilder.addDataset(pickerDataset)
                     datasetCount++
@@ -324,16 +321,18 @@ class VaultMintAutofillService : AutofillService() {
         serviceScope.cancel()
     }
 
-    private fun buildAuthPickerIntent(
+    internal fun buildAuthPickerIntent(
         fields: ParsedAutofillFields,
         domainTrusted: Boolean,
-        callingCertSha256: String?
+        callingCertSha256: String?,
+        returnFillResponse: Boolean
     ): Intent {
         return Intent(this, AutofillAuthActivity::class.java).apply {
             putExtra(AutofillAuthActivity.EXTRA_DOMAIN, fields.webDomain.orEmpty())
             putExtra(AutofillAuthActivity.EXTRA_DOMAIN_TRUSTED, domainTrusted)
             putExtra(AutofillAuthActivity.EXTRA_PACKAGE, fields.packageName.orEmpty())
             putExtra(AutofillAuthActivity.EXTRA_CERT_SHA256, callingCertSha256.orEmpty())
+            putExtra(AutofillAuthActivity.EXTRA_RETURN_FILL_RESPONSE, returnFillResponse)
             putExtra(AutofillAuthActivity.EXTRA_USERNAME_ID, fields.usernameId)
             putExtra(AutofillAuthActivity.EXTRA_PASSWORD_ID, fields.passwordId)
             putExtra(AutofillAuthActivity.EXTRA_OTP_ID, fields.otpId)
@@ -345,14 +344,20 @@ class VaultMintAutofillService : AutofillService() {
         fields: ParsedAutofillFields,
         domainTrusted: Boolean,
         callingCertSha256: String?,
-        targetId: AutofillId
+        targetId: AutofillId,
+        requestCode: Int
     ): Dataset {
         val presentation = RemoteViews(packageName, android.R.layout.simple_list_item_1).apply {
             setTextViewText(android.R.id.text1, label)
         }
-        val pickerIntent = buildAuthPickerIntent(fields, domainTrusted, callingCertSha256)
+        val pickerIntent = buildAuthPickerIntent(
+            fields = fields,
+            domainTrusted = domainTrusted,
+            callingCertSha256 = callingCertSha256,
+            returnFillResponse = false
+        )
         val flags = PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_MUTABLE
-        val pendingIntent = PendingIntent.getActivity(this, 1002, pickerIntent, flags)
+        val pendingIntent = PendingIntent.getActivity(this, requestCode, pickerIntent, flags)
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Dataset.Builder()
@@ -452,19 +457,100 @@ class VaultMintAutofillService : AutofillService() {
     }
 
     companion object {
-        private val SECOND_LEVEL_SUFFIXES = setOf(
-            "co.uk", "org.uk", "ac.uk", "gov.uk",
-            "com.au", "net.au", "org.au",
-            "co.jp", "ne.jp", "or.jp",
-            "com.bd", "org.bd", "net.bd",
-            "co.in", "com.br", "com.mx", "co.kr"
+        internal const val REQUEST_CODE_LOCKED_AUTH = 1001
+        internal const val REQUEST_CODE_PICKER_PASSWORD = 1002
+        internal const val REQUEST_CODE_PICKER_OTP = 1003
+
+        internal fun computeUnlockedFillPlan(
+            allItems: List<DecryptedVaultItem>,
+            fields: ParsedAutofillFields,
+            trustedWebDomain: String?,
+            callingCertSha256: String?,
+            linkedAppBindings: Map<String, Set<String>> = emptyMap(),
+            linkedWebBindings: Map<String, Set<String>> = emptyMap()
+        ): UnlockedFillPlan {
+            val hasPasswordOrUserField = fields.usernameId != null || fields.passwordId != null
+            val matchedAccounts = if (hasPasswordOrUserField) {
+                filterMatchingAccounts(
+                    items = allItems,
+                    trustedWebDomain = trustedWebDomain,
+                    packageName = fields.packageName,
+                    certSha256 = callingCertSha256,
+                    linkedAppBindings = linkedAppBindings
+                ).take(8)
+            } else {
+                emptyList()
+            }
+
+            // Always offer "Search VaultMint..." picker when username/password fields exist and vault has items,
+            // even if automatic matches already exist.
+            val passwordPickerTargetId = if (hasPasswordOrUserField && allItems.isNotEmpty()) {
+                fields.passwordId ?: fields.usernameId
+            } else {
+                null
+            }
+
+            val all2Fa = allItems.filter { it.payload is VaultSecretPayload.AuthenticatorAccount }
+            val matchedAuthenticators = if (fields.otpId != null) {
+                filterMatchingAuthenticators(
+                    items = allItems,
+                    trustedWebDomain = trustedWebDomain,
+                    packageName = fields.packageName,
+                    certSha256 = callingCertSha256,
+                    linkedAppBindings = linkedAppBindings,
+                    linkedWebBindings = linkedWebBindings
+                ).take(6)
+            } else {
+                emptyList()
+            }
+
+            return UnlockedFillPlan(
+                matchedAccounts = matchedAccounts,
+                passwordPickerTargetId = passwordPickerTargetId,
+                passwordPickerRequestCode = REQUEST_CODE_PICKER_PASSWORD,
+                matchedAuthenticators = matchedAuthenticators,
+                includeOtpPicker = fields.otpId != null && all2Fa.isNotEmpty(),
+                otpPickerRequestCode = REQUEST_CODE_PICKER_OTP
+            )
+        }
+
+        internal val OFFICIAL_DOMAIN_ISSUERS: Map<String, Set<String>> = mapOf(
+            "paypal.com" to setOf("paypal"),
+            "github.com" to setOf("github"),
+            "google.com" to setOf("google", "gmail", "google workspace", "youtube"),
+            "openai.com" to setOf("openai", "chatgpt"),
+            "chatgpt.com" to setOf("openai", "chatgpt"),
+            "microsoft.com" to setOf("microsoft", "azure", "outlook", "office 365", "microsoft 365"),
+            "live.com" to setOf("microsoft", "outlook", "hotmail"),
+            "apple.com" to setOf("apple", "icloud"),
+            "amazon.com" to setOf("amazon", "aws"),
+            "aws.amazon.com" to setOf("aws", "amazon web services", "amazon"),
+            "cloudflare.com" to setOf("cloudflare"),
+            "discord.com" to setOf("discord"),
+            "gitlab.com" to setOf("gitlab"),
+            "bitbucket.org" to setOf("bitbucket"),
+            "dropbox.com" to setOf("dropbox"),
+            "facebook.com" to setOf("facebook", "meta"),
+            "instagram.com" to setOf("instagram"),
+            "x.com" to setOf("x", "twitter"),
+            "twitter.com" to setOf("x", "twitter"),
+            "linkedin.com" to setOf("linkedin"),
+            "reddit.com" to setOf("reddit"),
+            "stripe.com" to setOf("stripe"),
+            "digitalocean.com" to setOf("digitalocean"),
+            "proton.me" to setOf("proton", "protonmail", "proton mail"),
+            "protonmail.com" to setOf("proton", "protonmail", "proton mail"),
+            "npmjs.com" to setOf("npm", "npmjs"),
+            "twitch.tv" to setOf("twitch"),
+            "steampowered.com" to setOf("steam"),
+            "epicgames.com" to setOf("epic games", "epicgames")
         )
 
         /**
          * Strict account matching:
-         * - Web requests require a verified [trustedWebDomain] and a saved `websiteUrl` whose host
-         *   matches `pageHost == savedHost` or `pageHost.endsWith(".$savedHost")` (never reverse).
-         *   Items without a valid saved URL are never auto-suggested.
+         * - Web requests require a verified [trustedWebDomain] and a saved `websiteUrl` whose HTTP/HTTPS
+         *   host matches `pageHost == savedHost` or `pageHost.endsWith(".$savedHost")` (never reverse).
+         *   App identifiers (`android://...`, `androidapp://...`) and blank URLs never auto-match websites.
          * - Native app requests require an explicit prior user link for `(packageName, certSha256)`.
          */
         fun filterMatchingAccounts(
@@ -498,34 +584,27 @@ class VaultMintAutofillService : AutofillService() {
         /**
          * Strict 2FA matching:
          * - Never falls back to unrelated vault authenticators.
-         * - Never uses loose substring checks against folder/account names or subdomains.
-         * - Matches only when explicitly linked to `(packageName, certSha256)`, when issuer is an
-         *   exact/subdomain host match, when issuer equals the registrable domain brand of [trustedWebDomain],
-         *   or when an exact-matching [PasswordAccount] for [trustedWebDomain] shares the issuer name.
+         * - Never uses registrable-label (`paypal.xyz` -> `paypal`) or substring/folder guessing.
+         * - Auto-matches ONLY:
+         *   1. Native app `(packageName, certSha256)` explicitly linked by user,
+         *   2. Explicit official-domain allowlist in [OFFICIAL_DOMAIN_ISSUERS],
+         *   3. An issuer that is itself a matching host (`pageHost == issuerHost || pageHost.endsWith(".$issuerHost")`),
+         *   4. A website host explicitly confirmed and linked by the user in [linkedWebBindings].
          */
         fun filterMatchingAuthenticators(
             items: List<DecryptedVaultItem>,
             trustedWebDomain: String?,
             packageName: String?,
             certSha256: String? = null,
-            linkedAppBindings: Map<String, Set<String>> = emptyMap()
+            linkedAppBindings: Map<String, Set<String>> = emptyMap(),
+            linkedWebBindings: Map<String, Set<String>> = emptyMap()
         ): List<DecryptedVaultItem> {
             val pageHost = extractHost(trustedWebDomain.orEmpty())
             val validWebHost = pageHost.isNotBlank() && pageHost.contains('.')
-            val registrableLabel = if (validWebHost) extractRegistrableLabel(pageHost) else ""
             val bindingKey = if (!packageName.isNullOrBlank() && !certSha256.isNullOrBlank()) {
                 BrowserTrustAllowlist.formatBindingKey(packageName, certSha256)
             } else {
                 null
-            }
-
-            val matchedLoginServices = if (validWebHost) {
-                filterMatchingAccounts(items, trustedWebDomain, packageName, certSha256, linkedAppBindings)
-                    .mapNotNull { (it.payload as? VaultSecretPayload.PasswordAccount)?.serviceName?.trim()?.lowercase() }
-                    .filter { it.isNotBlank() }
-                    .toSet()
-            } else {
-                emptySet()
             }
 
             if (!validWebHost && bindingKey == null) return emptyList()
@@ -536,17 +615,22 @@ class VaultMintAutofillService : AutofillService() {
                 if (nativeMatch) return@filter true
                 if (!validWebHost) return@filter false
 
+                val userConfirmedWebMatch = pageHost in linkedWebBindings[item.id].orEmpty()
+                if (userConfirmedWebMatch) return@filter true
+
                 val issuerClean = auth.issuer.trim().lowercase()
                 if (issuerClean.isBlank()) return@filter false
 
+                val officialTableMatch = OFFICIAL_DOMAIN_ISSUERS.any { (officialDomain, allowedIssuers) ->
+                    isExactOrSubdomainMatch(pageHost = pageHost, savedHost = officialDomain) &&
+                        issuerClean in allowedIssuers
+                }
+
                 val issuerHost = extractHost(issuerClean)
-                val hostMatch = issuerHost.contains('.') &&
+                val issuerIsMatchingHost = issuerHost.contains('.') &&
                     isExactOrSubdomainMatch(pageHost = pageHost, savedHost = issuerHost)
 
-                val exactBrandMatch = registrableLabel.isNotBlank() && issuerClean == registrableLabel
-                val linkedPasswordServiceMatch = issuerClean in matchedLoginServices
-
-                hostMatch || exactBrandMatch || linkedPasswordServiceMatch
+                officialTableMatch || issuerIsMatchingHost
             }
         }
 
@@ -554,23 +638,39 @@ class VaultMintAutofillService : AutofillService() {
             return pageHost == savedHost || pageHost.endsWith(".$savedHost")
         }
 
-        internal fun extractRegistrableLabel(host: String): String {
-            val parts = host.split('.').filter { it.isNotBlank() }
-            if (parts.size < 2) return ""
-            val lastTwo = "${parts[parts.size - 2]}.${parts.last()}"
-            return if (lastTwo in SECOND_LEVEL_SUFFIXES && parts.size >= 3) {
-                parts[parts.size - 3]
-            } else {
-                parts[parts.size - 2]
-            }
-        }
-
         internal fun extractHost(rawUrl: String): String {
             val cleaned = rawUrl.trim().lowercase().trimEnd('.')
             if (cleaned.isBlank() || cleaned.contains(' ')) return ""
-            val noScheme = cleaned.substringAfter("://", cleaned)
+            val schemeIdx = cleaned.indexOf("://")
+            val noScheme = if (schemeIdx >= 0) {
+                val scheme = cleaned.substring(0, schemeIdx)
+                if (scheme != "http" && scheme != "https") return ""
+                cleaned.substring(schemeIdx + 3)
+            } else {
+                val beforeSlash = cleaned.substringBefore('/')
+                val colonIdx = beforeSlash.indexOf(':')
+                if (colonIdx >= 0) {
+                    val afterColon = beforeSlash.substring(colonIdx + 1)
+                    if (afterColon.isEmpty() || !afterColon.all { it.isDigit() }) return ""
+                }
+                cleaned
+            }
             val hostPort = noScheme.substringBefore('/').substringBefore('?').substringBefore('#')
             return hostPort.substringAfter('@', hostPort).substringBefore(':').removePrefix("www.")
+        }
+
+        internal fun extractAndroidPackageName(rawUrl: String): String? {
+            val cleaned = rawUrl.trim().lowercase()
+            val schemeIdx = cleaned.indexOf("://")
+            if (schemeIdx <= 0) return null
+            val scheme = cleaned.substring(0, schemeIdx)
+            if (scheme != "android" && scheme != "androidapp") return null
+            val authority = cleaned.substring(schemeIdx + 3)
+                .substringBefore('/')
+                .substringBefore('?')
+                .substringBefore('#')
+            val pkg = authority.substringAfter('@', authority).trim().trimEnd('.')
+            return pkg.takeIf { it.contains('.') && !it.contains(' ') }
         }
     }
 }

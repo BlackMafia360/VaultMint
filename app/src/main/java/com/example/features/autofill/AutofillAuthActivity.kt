@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.service.autofill.Dataset
+import android.service.autofill.FillResponse
 import android.view.WindowManager
 import android.view.autofill.AutofillId
 import android.view.autofill.AutofillManager
@@ -72,6 +73,7 @@ class AutofillAuthActivity : FragmentActivity() {
         val domain = intent.getStringExtra(EXTRA_DOMAIN).orEmpty()
         val domainTrustedInitially = intent.getBooleanExtra(EXTRA_DOMAIN_TRUSTED, false)
         val pkg = intent.getStringExtra(EXTRA_PACKAGE).orEmpty()
+        val returnFillResponse = intent.getBooleanExtra(EXTRA_RETURN_FILL_RESPONSE, false)
         val certSha256 = intent.getStringExtra(EXTRA_CERT_SHA256).orEmpty().ifBlank {
             BrowserTrustAllowlist.getPackageSigningCertSha256(this, pkg).orEmpty()
         }
@@ -99,7 +101,7 @@ class AutofillAuthActivity : FragmentActivity() {
                     isOtpRequest = otpId != null && passwordId == null,
                     hasOtpField = otpId != null,
                     hasPasswordOrUserField = usernameId != null || passwordId != null,
-                    onCredentialPicked = { item, rememberNativeAppLink ->
+                    onCredentialPicked = { item, rememberNativeAppLink, rememberWebSiteHost ->
                         if (rememberNativeAppLink && pkg.isNotBlank() && certSha256.isNotBlank()) {
                             app.container.preferencesStore.addLinkedAppBinding(
                                 itemId = item.id,
@@ -107,7 +109,13 @@ class AutofillAuthActivity : FragmentActivity() {
                                 certSha256 = certSha256
                             )
                         }
-                        deliverAutofillDataset(item, usernameId, passwordId, otpId)
+                        if (!rememberWebSiteHost.isNullOrBlank()) {
+                            app.container.preferencesStore.addLinkedWebBinding(
+                                itemId = item.id,
+                                websiteHost = rememberWebSiteHost
+                            )
+                        }
+                        deliverAutofillResult(item, usernameId, passwordId, otpId, returnFillResponse)
                     },
                     onCancel = {
                         setResult(Activity.RESULT_CANCELED)
@@ -127,12 +135,34 @@ class AutofillAuthActivity : FragmentActivity() {
         }
     }
 
-    private fun deliverAutofillDataset(
+    private fun deliverAutofillResult(
+        item: DecryptedVaultItem,
+        usernameId: AutofillId?,
+        passwordId: AutofillId?,
+        otpId: AutofillId?,
+        returnFillResponse: Boolean
+    ) {
+        val dataset = buildDataset(item, usernameId, passwordId, otpId)
+        if (dataset == null) {
+            setResult(Activity.RESULT_CANCELED)
+            finish()
+            return
+        }
+
+        val replyIntent = buildAuthenticationResultIntent(
+            dataset = dataset,
+            returnFillResponse = returnFillResponse
+        )
+        setResult(Activity.RESULT_OK, replyIntent)
+        finish()
+    }
+
+    private fun buildDataset(
         item: DecryptedVaultItem,
         usernameId: AutofillId?,
         passwordId: AutofillId?,
         otpId: AutofillId?
-    ) {
+    ): Dataset? {
         val presentation = RemoteViews(packageName, android.R.layout.simple_list_item_1).apply {
             setTextViewText(android.R.id.text1, item.title)
         }
@@ -179,17 +209,7 @@ class AutofillAuthActivity : FragmentActivity() {
             else -> Unit
         }
 
-        if (!filledAny) {
-            setResult(Activity.RESULT_CANCELED)
-            finish()
-            return
-        }
-
-        val replyIntent = Intent().apply {
-            putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, builder.build())
-        }
-        setResult(Activity.RESULT_OK, replyIntent)
-        finish()
+        return if (filledAny) builder.build() else null
     }
 
     private fun setDatasetText(
@@ -211,9 +231,26 @@ class AutofillAuthActivity : FragmentActivity() {
         const val EXTRA_DOMAIN_TRUSTED = "extra_domain_trusted"
         const val EXTRA_PACKAGE = "extra_package"
         const val EXTRA_CERT_SHA256 = "extra_cert_sha256"
+        const val EXTRA_RETURN_FILL_RESPONSE = "extra_return_fill_response"
         const val EXTRA_USERNAME_ID = "extra_username_id"
         const val EXTRA_PASSWORD_ID = "extra_password_id"
         const val EXTRA_OTP_ID = "extra_otp_id"
+
+        internal fun buildAuthenticationResultIntent(
+            dataset: Dataset,
+            returnFillResponse: Boolean
+        ): Intent {
+            return Intent().apply {
+                if (returnFillResponse) {
+                    val response = FillResponse.Builder()
+                        .addDataset(dataset)
+                        .build()
+                    putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, response)
+                } else {
+                    putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, dataset)
+                }
+            }
+        }
     }
 }
 
@@ -232,7 +269,7 @@ private fun AutofillAuthScreen(
     isOtpRequest: Boolean,
     hasOtpField: Boolean,
     hasPasswordOrUserField: Boolean,
-    onCredentialPicked: suspend (DecryptedVaultItem, Boolean) -> Unit,
+    onCredentialPicked: suspend (DecryptedVaultItem, Boolean, String?) -> Unit,
     onCancel: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -243,10 +280,12 @@ private fun AutofillAuthScreen(
     var partitions by remember { mutableStateOf<AutofillCandidatePartitions?>(null) }
     var pendingUnverifiedConfirm by remember { mutableStateOf<DecryptedVaultItem?>(null) }
     var rememberNativeLink by remember { mutableStateOf(false) }
+    var rememberWebLink by remember { mutableStateOf(false) }
 
     suspend fun loadCandidatePartitions(isTrusted: Boolean): AutofillCandidatePartitions {
         val all = app.container.vaultRepository.getAllDecryptedItems()
         val linkedBindings = app.container.preferencesStore.getLinkedAppBindings()
+        val linkedWebBindings = app.container.preferencesStore.getLinkedWebBindings()
         val trustedDomain = if (isTrusted) domain else null
 
         val verified = mutableListOf<DecryptedVaultItem>()
@@ -258,7 +297,8 @@ private fun AutofillAuthScreen(
                 trustedWebDomain = trustedDomain,
                 packageName = pkg,
                 certSha256 = certSha256,
-                linkedAppBindings = linkedBindings
+                linkedAppBindings = linkedBindings,
+                linkedWebBindings = linkedWebBindings
             )
             allEligible += all.filter { it.payload is VaultSecretPayload.AuthenticatorAccount }
         }
@@ -289,6 +329,7 @@ private fun AutofillAuthScreen(
     }
 
     pendingUnverifiedConfirm?.let { candidate ->
+        val normalizedHost = VaultMintAutofillService.extractHost(domain)
         val targetLabel = buildString {
             if (domain.isNotBlank()) {
                 append(domain)
@@ -300,11 +341,14 @@ private fun AutofillAuthScreen(
             }
         }
         val canRememberNativeApp = domain.isBlank() && pkg.isNotBlank() && certSha256.isNotBlank()
+        val canRememberWebSite = candidate.payload is VaultSecretPayload.AuthenticatorAccount &&
+            domainTrusted && normalizedHost.contains('.')
 
         AlertDialog(
             onDismissRequest = {
                 pendingUnverifiedConfirm = null
                 rememberNativeLink = false
+                rememberWebLink = false
             },
             icon = {
                 Icon(
@@ -336,15 +380,33 @@ private fun AutofillAuthScreen(
                             )
                         }
                     }
+                    if (canRememberWebSite) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Checkbox(
+                                checked = rememberWebLink,
+                                onCheckedChange = { rememberWebLink = it },
+                                modifier = Modifier.testTag("remember_web_site_link_checkbox")
+                            )
+                            Text(
+                                text = "Remember 2FA link for $normalizedHost",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        val shouldLink = rememberNativeLink && canRememberNativeApp
+                        val shouldLinkApp = rememberNativeLink && canRememberNativeApp
+                        val hostToLink = if (rememberWebLink && canRememberWebSite) normalizedHost else null
                         pendingUnverifiedConfirm = null
                         rememberNativeLink = false
-                        scope.launch { onCredentialPicked(candidate, shouldLink) }
+                        rememberWebLink = false
+                        scope.launch { onCredentialPicked(candidate, shouldLinkApp, hostToLink) }
                     },
                     modifier = Modifier.testTag("confirm_unverified_autofill_button")
                 ) {
@@ -356,6 +418,7 @@ private fun AutofillAuthScreen(
                     onClick = {
                         pendingUnverifiedConfirm = null
                         rememberNativeLink = false
+                        rememberWebLink = false
                     }
                 ) {
                     Text("Cancel")
@@ -525,7 +588,7 @@ private fun AutofillAuthScreen(
                                 AutofillCandidateCard(
                                     item = item,
                                     isVerified = true,
-                                    onClick = { scope.launch { onCredentialPicked(item, false) } }
+                                    onClick = { scope.launch { onCredentialPicked(item, false, null) } }
                                 )
                             }
                         }
@@ -544,6 +607,7 @@ private fun AutofillAuthScreen(
                                     isVerified = false,
                                     onClick = {
                                         rememberNativeLink = false
+                                        rememberWebLink = false
                                         pendingUnverifiedConfirm = item
                                     }
                                 )

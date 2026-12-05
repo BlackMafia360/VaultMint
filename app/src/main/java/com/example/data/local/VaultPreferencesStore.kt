@@ -78,6 +78,7 @@ class VaultPreferencesStore(private val context: Context) {
 
         val TRUSTED_BROWSER_CERTS = stringSetPreferencesKey("trusted_browser_certs")
         val LINKED_APP_BINDINGS_JSON = stringPreferencesKey("linked_app_bindings_json")
+        val LINKED_WEB_BINDINGS_JSON = stringPreferencesKey("linked_web_bindings_json")
 
         val FAILED_UNLOCK_COUNT = intPreferencesKey("failed_unlock_count")
         val LOCKOUT_DURATION_MS = longPreferencesKey("lockout_duration_ms")
@@ -153,13 +154,25 @@ class VaultPreferencesStore(private val context: Context) {
         }
     }
 
-    suspend fun getLinkedAppBindings(): Map<String, Set<String>> {
-        val raw = context.vaultDataStore.data.first()[Keys.LINKED_APP_BINDINGS_JSON].orEmpty()
-        if (raw.isBlank()) return emptyMap()
+    val linkedAppBindings: Flow<Map<String, Set<String>>> = context.vaultDataStore.data.map { prefs ->
+        decodeBindingMap(prefs[Keys.LINKED_APP_BINDINGS_JSON])
+    }
+
+    val linkedWebBindings: Flow<Map<String, Set<String>>> = context.vaultDataStore.data.map { prefs ->
+        decodeBindingMap(prefs[Keys.LINKED_WEB_BINDINGS_JSON])
+    }
+
+    private fun decodeBindingMap(raw: String?): Map<String, Set<String>> {
+        if (raw.isNullOrBlank()) return emptyMap()
         return runCatching {
             json.decodeFromString<Map<String, List<String>>>(raw)
                 .mapValues { (_, list) -> list.toSet() }
+                .filterValues { it.isNotEmpty() }
         }.getOrDefault(emptyMap())
+    }
+
+    suspend fun getLinkedAppBindings(): Map<String, Set<String>> {
+        return decodeBindingMap(context.vaultDataStore.data.first()[Keys.LINKED_APP_BINDINGS_JSON])
     }
 
     suspend fun addLinkedAppBinding(itemId: String, packageName: String, certSha256: String) {
@@ -173,6 +186,56 @@ class VaultPreferencesStore(private val context: Context) {
             val updatedList = (existing[itemId].orEmpty() + binding).distinct()
             existing[itemId] = updatedList
             prefs[Keys.LINKED_APP_BINDINGS_JSON] = json.encodeToString(existing)
+        }
+    }
+
+    suspend fun removeLinkedAppBinding(itemId: String, bindingKey: String) {
+        if (itemId.isBlank() || bindingKey.isBlank()) return
+        context.vaultDataStore.edit { prefs ->
+            val existing = prefs[Keys.LINKED_APP_BINDINGS_JSON]?.let {
+                runCatching { json.decodeFromString<Map<String, List<String>>>(it) }.getOrNull()
+            }.orEmpty().toMutableMap()
+            val updatedList = existing[itemId].orEmpty().filterNot { it == bindingKey }
+            if (updatedList.isEmpty()) {
+                existing.remove(itemId)
+            } else {
+                existing[itemId] = updatedList
+            }
+            prefs[Keys.LINKED_APP_BINDINGS_JSON] = json.encodeToString(existing)
+        }
+    }
+
+    suspend fun getLinkedWebBindings(): Map<String, Set<String>> {
+        return decodeBindingMap(context.vaultDataStore.data.first()[Keys.LINKED_WEB_BINDINGS_JSON])
+    }
+
+    suspend fun addLinkedWebBinding(itemId: String, websiteHost: String) {
+        val normHost = websiteHost.trim().lowercase(java.util.Locale.US).trimEnd('.').removePrefix("www.")
+        if (itemId.isBlank() || normHost.isBlank() || !normHost.contains('.')) return
+        context.vaultDataStore.edit { prefs ->
+            val existing = prefs[Keys.LINKED_WEB_BINDINGS_JSON]?.let {
+                runCatching { json.decodeFromString<Map<String, List<String>>>(it) }.getOrNull()
+            }.orEmpty().toMutableMap()
+            val updatedList = (existing[itemId].orEmpty() + normHost).distinct()
+            existing[itemId] = updatedList
+            prefs[Keys.LINKED_WEB_BINDINGS_JSON] = json.encodeToString(existing)
+        }
+    }
+
+    suspend fun removeLinkedWebBinding(itemId: String, websiteHost: String) {
+        val normHost = websiteHost.trim().lowercase(java.util.Locale.US).trimEnd('.').removePrefix("www.")
+        if (itemId.isBlank() || normHost.isBlank()) return
+        context.vaultDataStore.edit { prefs ->
+            val existing = prefs[Keys.LINKED_WEB_BINDINGS_JSON]?.let {
+                runCatching { json.decodeFromString<Map<String, List<String>>>(it) }.getOrNull()
+            }.orEmpty().toMutableMap()
+            val updatedList = existing[itemId].orEmpty().filterNot { it == normHost }
+            if (updatedList.isEmpty()) {
+                existing.remove(itemId)
+            } else {
+                existing[itemId] = updatedList
+            }
+            prefs[Keys.LINKED_WEB_BINDINGS_JSON] = json.encodeToString(existing)
         }
     }
 

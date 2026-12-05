@@ -139,10 +139,12 @@ fun SettingsScreen(
     onDownloadDriveBackup: (String, String, Activity?, (IntentSenderRequest) -> Unit) -> Unit,
     trashCount: Int = 0,
     trustedBrowserCerts: Set<String> = emptySet(),
+    linkedAutofillCount: Int = 0,
     onSetTrustedBrowserCert: (String, String, Boolean) -> Unit = { _, _, _ -> },
     verifyMasterPassword: suspend (String) -> Boolean = { false },
     getRemainingLockoutMillis: suspend () -> Long = { 0L },
     onOpenTrash: () -> Unit = {},
+    onOpenLinkedAutofill: () -> Unit = {},
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -1128,6 +1130,13 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth().testTag("configure_trusted_browsers_button")
                     ) {
                         Text("Trusted Browsers & Certificates (${trustedBrowserCerts.size})")
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onOpenLinkedAutofill,
+                        modifier = Modifier.fillMaxWidth().testTag("configure_linked_autofill_button")
+                    ) {
+                        Text("Linked Apps & Websites ($linkedAutofillCount)")
                     }
                 }
             }

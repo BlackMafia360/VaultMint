@@ -139,6 +139,14 @@ class VaultViewModel(
         container.preferencesStore.trustedBrowserCerts
             .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
+    val linkedAppBindings: StateFlow<Map<String, Set<String>>> =
+        container.preferencesStore.linkedAppBindings
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    val linkedWebBindings: StateFlow<Map<String, Set<String>>> =
+        container.preferencesStore.linkedWebBindings
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
     private val _authError = MutableStateFlow<String?>(null)
     val authError: StateFlow<String?> = _authError.asStateFlow()
 
@@ -174,7 +182,7 @@ class VaultViewModel(
 
     private var lastDriveAccessToken: String? = null
 
-    private val allSummaries: StateFlow<List<VaultItemSummary>> =
+    val allSummaries: StateFlow<List<VaultItemSummary>> =
         container.vaultRepository.observeSummaries()
             .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
@@ -477,6 +485,22 @@ class VaultViewModel(
             } else {
                 "Removed Autofill trust for $packageName."
             }
+        }
+    }
+
+    fun removeLinkedAppBinding(itemId: String, bindingKey: String) {
+        recordActivity()
+        viewModelScope.launch {
+            container.preferencesStore.removeLinkedAppBinding(itemId, bindingKey)
+            _statusMessage.value = "Removed native app link."
+        }
+    }
+
+    fun removeLinkedWebBinding(itemId: String, websiteHost: String) {
+        recordActivity()
+        viewModelScope.launch {
+            container.preferencesStore.removeLinkedWebBinding(itemId, websiteHost)
+            _statusMessage.value = "Removed website 2FA link."
         }
     }
 

@@ -684,6 +684,248 @@ class ExampleRobolectricTest {
         val remainingText = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString().orEmpty()
         assertEquals("", remainingText)
     }
+
+    @Test
+    fun `manifest declares browser queries and main launcher intent without query all packages`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val requestedPerms = context.packageManager.getPackageInfo(
+            context.packageName,
+            android.content.pm.PackageManager.GET_PERMISSIONS
+        ).requestedPermissions?.toSet().orEmpty()
+        assertFalse(
+            "QUERY_ALL_PACKAGES must never be declared",
+            requestedPerms.contains("android.permission.QUERY_ALL_PACKAGES")
+        )
+
+        val manifestFile = listOf(
+            java.io.File("src/main/AndroidManifest.xml"),
+            java.io.File("app/src/main/AndroidManifest.xml")
+        ).firstOrNull { it.exists() }
+        assertTrue("Expected AndroidManifest.xml to exist", manifestFile != null)
+
+        val doc = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(manifestFile)
+        val androidNs = "http://schemas.android.com/apk/res/android"
+        val queriesNodes = doc.getElementsByTagName("queries")
+        assertTrue("Manifest must contain a <queries> element", queriesNodes.length > 0)
+
+        val queriedPackages = mutableSetOf<String>()
+        var hasMainLauncherIntent = false
+        for (qIdx in 0 until queriesNodes.length) {
+            val children = queriesNodes.item(qIdx).childNodes
+            for (cIdx in 0 until children.length) {
+                val child = children.item(cIdx)
+                if (child.nodeName == "package") {
+                    val pkgName = (child as org.w3c.dom.Element).getAttributeNS(androidNs, "name")
+                        .ifBlank { child.getAttribute("android:name") }
+                    if (pkgName.isNotBlank()) queriedPackages += pkgName
+                } else if (child.nodeName == "intent") {
+                    val intentEl = child as org.w3c.dom.Element
+                    val actions = intentEl.getElementsByTagName("action")
+                    val categories = intentEl.getElementsByTagName("category")
+                    val hasMain = (0 until actions.length).any { idx ->
+                        val el = actions.item(idx) as org.w3c.dom.Element
+                        (el.getAttributeNS(androidNs, "name").ifBlank { el.getAttribute("android:name") }) ==
+                            android.content.Intent.ACTION_MAIN
+                    }
+                    val hasLauncher = (0 until categories.length).any { idx ->
+                        val el = categories.item(idx) as org.w3c.dom.Element
+                        (el.getAttributeNS(androidNs, "name").ifBlank { el.getAttribute("android:name") }) ==
+                            android.content.Intent.CATEGORY_LAUNCHER
+                    }
+                    if (hasMain && hasLauncher) {
+                        hasMainLauncherIntent = true
+                    }
+                }
+            }
+        }
+
+        val missingBrowsers = com.example.features.autofill.BrowserTrustAllowlist.KNOWN_BROWSER_PACKAGES - queriedPackages
+        assertTrue("Manifest <queries> missing browser packages: $missingBrowsers", missingBrowsers.isEmpty())
+        assertTrue("Manifest <queries> must include MAIN/LAUNCHER intent for native app certificates", hasMainLauncherIntent)
+    }
+
+    @Test
+    fun `autofill auth result wraps dataset in FillResponse for locked vault and returns Dataset for picker`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val autofillId = android.widget.EditText(context).autofillId!!
+        val presentation = android.widget.RemoteViews(context.packageName, android.R.layout.simple_list_item_1)
+        val dataset = android.service.autofill.Dataset.Builder()
+            .setValue(autofillId, android.view.autofill.AutofillValue.forText("alice"), presentation)
+            .build()
+
+        val lockedIntent = com.example.features.autofill.AutofillAuthActivity.buildAuthenticationResultIntent(
+            dataset = dataset,
+            returnFillResponse = true
+        )
+        val lockedResult = lockedIntent.getParcelableExtra(
+            android.view.autofill.AutofillManager.EXTRA_AUTHENTICATION_RESULT,
+            android.os.Parcelable::class.java
+        )
+        assertTrue(
+            "Locked-vault auth must return FillResponse in EXTRA_AUTHENTICATION_RESULT",
+            lockedResult is android.service.autofill.FillResponse
+        )
+
+        val pickerIntent = com.example.features.autofill.AutofillAuthActivity.buildAuthenticationResultIntent(
+            dataset = dataset,
+            returnFillResponse = false
+        )
+        val pickerResult = pickerIntent.getParcelableExtra(
+            android.view.autofill.AutofillManager.EXTRA_AUTHENTICATION_RESULT,
+            android.os.Parcelable::class.java
+        )
+        assertTrue(
+            "Dataset-level picker must return Dataset in EXTRA_AUTHENTICATION_RESULT",
+            pickerResult is android.service.autofill.Dataset
+        )
+    }
+
+    @Test
+    fun `official eff large wordlist asset loads all 7776 words`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val count = com.example.features.generator.PasswordGenerator.loadEffWordListFromAssets(context)
+        assertEquals(7776, count)
+        assertEquals(7776, com.example.features.generator.PasswordGenerator.activeWordList().size)
+
+        val strength = com.example.features.generator.PasswordGenerator.estimatePassphraseStrength(
+            com.example.features.generator.PassphraseOptions(wordCount = 6)
+        )
+        assertTrue("6 words from 7776-word EFF list must exceed 77 bits", strength.entropyBits >= 77.0)
+    }
+
+    @Test
+    fun `autofill keeps search picker when matches exist and uses distinct request codes`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val usernameId = android.widget.EditText(context).autofillId!!
+        val passwordId = android.widget.EditText(context).autofillId!!
+        val otpId = android.widget.EditText(context).autofillId!!
+
+        val requestCodes = setOf(
+            com.example.features.autofill.VaultMintAutofillService.REQUEST_CODE_LOCKED_AUTH,
+            com.example.features.autofill.VaultMintAutofillService.REQUEST_CODE_PICKER_PASSWORD,
+            com.example.features.autofill.VaultMintAutofillService.REQUEST_CODE_PICKER_OTP
+        )
+        assertEquals(3, requestCodes.size)
+
+        val matchedItem = com.example.data.models.DecryptedVaultItem(
+            id = "pw-match",
+            category = VaultCategory.PASSWORD,
+            title = "PayPal",
+            subtitle = "alice@example.test",
+            isFavorite = false,
+            createdAt = 1L,
+            updatedAt = 1L,
+            payload = com.example.data.models.VaultSecretPayload.PasswordAccount(
+                serviceName = "PayPal",
+                username = "alice@example.test",
+                password = "SecretPassword!1",
+                websiteUrl = "https://paypal.com"
+            )
+        )
+        val otpItem = com.example.data.models.DecryptedVaultItem(
+            id = "otp-match",
+            category = VaultCategory.AUTHENTICATOR,
+            title = "PayPal",
+            subtitle = "alice@example.test",
+            isFavorite = false,
+            createdAt = 1L,
+            updatedAt = 1L,
+            payload = com.example.data.models.VaultSecretPayload.AuthenticatorAccount(
+                accountName = "alice@example.test",
+                issuer = "PayPal",
+                secretBase32 = "JBSWY3DPEHPK3PXP"
+            )
+        )
+
+        val plan = com.example.features.autofill.VaultMintAutofillService.computeUnlockedFillPlan(
+            allItems = listOf(matchedItem, otpItem),
+            fields = com.example.features.autofill.ParsedAutofillFields(
+                usernameId = usernameId,
+                passwordId = passwordId,
+                otpId = otpId,
+                webDomain = "paypal.com",
+                packageName = "com.android.chrome"
+            ),
+            trustedWebDomain = "paypal.com",
+            callingCertSha256 = null
+        )
+
+        assertEquals(listOf("pw-match"), plan.matchedAccounts.map { it.id })
+        assertEquals(passwordId, plan.passwordPickerTargetId)
+        assertEquals(listOf("otp-match"), plan.matchedAuthenticators.map { it.id })
+        assertTrue(plan.includeOtpPicker)
+        assertFalse(plan.passwordPickerRequestCode == plan.otpPickerRequestCode)
+    }
+
+    @Test
+    fun `preferences store persists and removes native app and confirmed website bindings`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = com.example.data.local.VaultPreferencesStore(context)
+        val cert = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+        prefs.addLinkedAppBinding("item-app-1", "com.paypal.app", cert)
+        val afterAddApp = prefs.getLinkedAppBindings()
+        assertEquals(setOf("com.paypal.app|$cert"), afterAddApp["item-app-1"])
+
+        prefs.removeLinkedAppBinding("item-app-1", "com.paypal.app|$cert")
+        assertFalse(prefs.getLinkedAppBindings().containsKey("item-app-1"))
+
+        prefs.addLinkedWebBinding("item-totp-1", "https://portal.vendor.xyz".removePrefix("https://"))
+        assertEquals(setOf("portal.vendor.xyz"), prefs.getLinkedWebBindings()["item-totp-1"])
+
+        prefs.removeLinkedWebBinding("item-totp-1", "portal.vendor.xyz")
+        assertFalse(prefs.getLinkedWebBindings().containsKey("item-totp-1"))
+    }
+
+    @Test
+    fun `linked autofill screen displays native app and confirmed web links and removes them on click`() {
+        val cert = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        val bindingKey = "com.paypal.android.p2pmobile|$cert"
+        val items = listOf(
+            VaultItemSummary(
+                id = "item-1",
+                category = VaultCategory.PASSWORD,
+                title = "PayPal Personal",
+                subtitle = "alice@example.test",
+                isFavorite = false,
+                createdAt = 1L,
+                updatedAt = 2L
+            ),
+            VaultItemSummary(
+                id = "item-2",
+                category = VaultCategory.AUTHENTICATOR,
+                title = "Vendor Portal",
+                subtitle = "ops@example.test",
+                isFavorite = false,
+                createdAt = 1L,
+                updatedAt = 2L
+            )
+        )
+        var removedApp: Pair<String, String>? = null
+        var removedWeb: Pair<String, String>? = null
+
+        composeTestRule.setContent {
+            VaultMintTheme {
+                com.example.features.autofill.LinkedAutofillScreen(
+                    vaultItems = items,
+                    linkedAppBindings = mapOf("item-1" to setOf(bindingKey)),
+                    linkedWebBindings = mapOf("item-2" to setOf("portal.vendor.xyz")),
+                    onRemoveAppBinding = { itemId, key -> removedApp = itemId to key },
+                    onRemoveWebBinding = { itemId, host -> removedWeb = itemId to host },
+                    onBack = {}
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("com.paypal.android.p2pmobile").assertExists()
+        composeTestRule.onNodeWithText("portal.vendor.xyz").assertExists()
+
+        composeTestRule.onNodeWithTag("remove_native_link_item-1_com.paypal.android.p2pmobile").performClick()
+        assertEquals("item-1" to bindingKey, removedApp)
+
+        composeTestRule.onNodeWithTag("remove_web_link_item-2_portal.vendor.xyz").performClick()
+        assertEquals("item-2" to "portal.vendor.xyz", removedWeb)
+    }
 }
 
 

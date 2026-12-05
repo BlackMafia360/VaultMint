@@ -473,5 +473,161 @@ class BackupAndSecurityUnitTest {
         assertEquals("hans", euro.username)
         assertEquals("Pass!99", euro.password)
     }
+
+    @Test
+    fun `2fa matching blocks lookalike tlds and allows official domains host issuers or confirmed links`() {
+        val totpPayPal = DecryptedVaultItem(
+            id = "totp-paypal",
+            category = VaultCategory.AUTHENTICATOR,
+            title = "PayPal",
+            subtitle = "alice@example.test",
+            isFavorite = false,
+            createdAt = 1L,
+            updatedAt = 1L,
+            payload = VaultSecretPayload.AuthenticatorAccount(
+                issuer = "PayPal",
+                accountName = "alice@example.test",
+                secretBase32 = "JBSWY3DPEHPK3PXP"
+            )
+        )
+        val totpGitHub = DecryptedVaultItem(
+            id = "totp-github",
+            category = VaultCategory.AUTHENTICATOR,
+            title = "GitHub",
+            subtitle = "dev@example.test",
+            isFavorite = false,
+            createdAt = 1L,
+            updatedAt = 1L,
+            payload = VaultSecretPayload.AuthenticatorAccount(
+                issuer = "GitHub",
+                accountName = "dev@example.test",
+                secretBase32 = "JBSWY3DPEHPK3PXQ"
+            )
+        )
+        val totpChatGpt = DecryptedVaultItem(
+            id = "totp-openai",
+            category = VaultCategory.AUTHENTICATOR,
+            title = "ChatGPT",
+            subtitle = "ai@example.test",
+            isFavorite = false,
+            createdAt = 1L,
+            updatedAt = 1L,
+            payload = VaultSecretPayload.AuthenticatorAccount(
+                issuer = "ChatGPT",
+                accountName = "ai@example.test",
+                secretBase32 = "JBSWY3DPEHPK3PXR"
+            )
+        )
+        val totpHostIssuer = DecryptedVaultItem(
+            id = "totp-host",
+            category = VaultCategory.AUTHENTICATOR,
+            title = "Corporate SSO",
+            subtitle = "corp@example.test",
+            isFavorite = false,
+            createdAt = 1L,
+            updatedAt = 1L,
+            payload = VaultSecretPayload.AuthenticatorAccount(
+                issuer = "sso.vendor.com",
+                accountName = "corp@example.test",
+                secretBase32 = "JBSWY3DPEHPK3PXS"
+            )
+        )
+        val totpCustom = DecryptedVaultItem(
+            id = "totp-custom",
+            category = VaultCategory.AUTHENTICATOR,
+            title = "Internal Forum",
+            subtitle = "mod@example.test",
+            isFavorite = false,
+            createdAt = 1L,
+            updatedAt = 1L,
+            payload = VaultSecretPayload.AuthenticatorAccount(
+                issuer = "AcmePortal",
+                accountName = "mod@example.test",
+                secretBase32 = "JBSWY3DPEHPK3PXT"
+            )
+        )
+        val all = listOf(totpPayPal, totpGitHub, totpChatGpt, totpHostIssuer, totpCustom)
+
+        // Lookalike TLDs / user-controlled subdomains must NOT match brand-name issuers
+        assertEquals(0, VaultMintAutofillService.filterMatchingAuthenticators(all, "paypal.xyz", null).size)
+        assertEquals(0, VaultMintAutofillService.filterMatchingAuthenticators(all, "attacker.github.io", null).size)
+        assertEquals(0, VaultMintAutofillService.filterMatchingAuthenticators(all, "paypal.com.evil.test", null).size)
+
+        // Official domain table matches PayPal, GitHub, and OpenAI -> ChatGPT
+        assertEquals(listOf("totp-paypal"), VaultMintAutofillService.filterMatchingAuthenticators(all, "www.paypal.com", null).map { it.id })
+        assertEquals(listOf("totp-github"), VaultMintAutofillService.filterMatchingAuthenticators(all, "github.com", null).map { it.id })
+        assertEquals(listOf("totp-openai"), VaultMintAutofillService.filterMatchingAuthenticators(all, "auth.openai.com", null).map { it.id })
+
+        // Issuer that is itself a matching host matches exact host and subdomain, never reverse
+        assertEquals(listOf("totp-host"), VaultMintAutofillService.filterMatchingAuthenticators(all, "login.sso.vendor.com", null).map { it.id })
+        assertEquals(0, VaultMintAutofillService.filterMatchingAuthenticators(all, "vendor.com", null).size)
+
+        // User-confirmed website binding matches ONLY the confirmed host
+        val confirmedWebBindings = mapOf("totp-custom" to setOf("portal.vendor.xyz"))
+        assertEquals(
+            listOf("totp-custom"),
+            VaultMintAutofillService.filterMatchingAuthenticators(
+                items = all,
+                trustedWebDomain = "portal.vendor.xyz",
+                packageName = null,
+                linkedWebBindings = confirmedWebBindings
+            ).map { it.id }
+        )
+        assertEquals(
+            0,
+            VaultMintAutofillService.filterMatchingAuthenticators(
+                items = all,
+                trustedWebDomain = "other.vendor.xyz",
+                packageName = null,
+                linkedWebBindings = confirmedWebBindings
+            ).size
+        )
+    }
+
+    @Test
+    fun `android app csv urls produce no web host and never autofill as websites`() {
+        assertEquals("", CsvVaultImporter.extractHost("android://hash123==@com.paypal.app/"))
+        assertEquals("", CsvVaultImporter.extractHost("androidapp://com.paypal.app"))
+        assertEquals("", VaultMintAutofillService.extractHost("android://hash123==@com.paypal.app/"))
+        assertEquals("", VaultMintAutofillService.extractHost("androidapp://com.paypal.app"))
+        assertEquals("paypal.com", VaultMintAutofillService.extractHost("https://www.paypal.com/signin"))
+        assertEquals("paypal.com", VaultMintAutofillService.extractHost("www.paypal.com/signin"))
+
+        assertEquals("com.paypal.app", CsvVaultImporter.extractAndroidPackageName("android://hash123==@com.paypal.app/"))
+        assertEquals("com.paypal.app", CsvVaultImporter.extractAndroidPackageName("androidapp://com.paypal.app"))
+        assertEquals("com.paypal.app", VaultMintAutofillService.extractAndroidPackageName("android://hash123==@com.paypal.app/"))
+
+        val chromeAppCsv = "name,url,username,password,note\n" +
+            ",android://abcXYZ==@com.paypal.app/,alice@example.test,AppPass!99,\n"
+        val preview = CsvVaultImporter.parseCsv(chromeAppCsv, nowMillis = 7777L)
+        assertEquals(1, preview.items.size)
+        val imported = preview.items.first()
+        val payload = imported.payload as VaultSecretPayload.PasswordAccount
+        assertEquals("com.paypal.app", payload.serviceName)
+        assertEquals("android://abcXYZ==@com.paypal.app/", payload.websiteUrl)
+
+        // Even if a website literally had domain "com.paypal.app", an android:// login must NOT match it as a web login
+        assertEquals(
+            0,
+            VaultMintAutofillService.filterMatchingAccounts(
+                items = listOf(imported),
+                trustedWebDomain = "com.paypal.app",
+                packageName = "com.android.chrome"
+            ).size
+        )
+
+        // Native matching requires explicit (packageName, certSha256) user binding
+        val certHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        assertEquals(
+            listOf(imported.id),
+            VaultMintAutofillService.filterMatchingAccounts(
+                items = listOf(imported),
+                trustedWebDomain = null,
+                packageName = "com.paypal.app",
+                certSha256 = certHash,
+                linkedAppBindings = mapOf(imported.id to setOf("com.paypal.app|$certHash"))
+            ).map { it.id }
+        )
+    }
 }
 

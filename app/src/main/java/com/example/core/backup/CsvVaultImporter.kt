@@ -167,7 +167,8 @@ object CsvVaultImporter {
         }
 
         val host = extractHost(rawUrl)
-        val serviceName = rawName.ifBlank { host }.ifBlank { "Imported Login" }
+        val appPkg = extractAndroidPackageName(rawUrl)
+        val serviceName = rawName.ifBlank { host }.ifBlank { appPkg.orEmpty() }.ifBlank { "Imported Login" }
         val (username, email) = splitUsernameAndEmail(rawUser, rawEmail)
 
         val payload = VaultSecretPayload.PasswordAccount(
@@ -242,7 +243,10 @@ object CsvVaultImporter {
             rawFields.takeIf { it.isNotBlank() }?.let { "Custom fields:\n$it" }
         ).joinToString("\n\n")
 
-        val serviceName = rawName.ifBlank { extractHost(primaryUrl) }.ifBlank { "Imported Login" }
+        val serviceName = rawName
+            .ifBlank { extractHost(primaryUrl) }
+            .ifBlank { extractAndroidPackageName(primaryUrl).orEmpty() }
+            .ifBlank { "Imported Login" }
         val imported = mutableListOf<DecryptedVaultItem>()
 
         val hasLoginFields = rawUsername.isNotEmpty() || rawPassword.isNotEmpty() ||
@@ -341,11 +345,38 @@ object CsvVaultImporter {
 
     internal fun extractHost(rawUrl: String): String {
         val cleaned = rawUrl.trim()
-        if (cleaned.isBlank()) return ""
-        val withoutScheme = cleaned.substringAfter("://", cleaned)
+        if (cleaned.isBlank() || cleaned.contains(' ')) return ""
+        val schemeIdx = cleaned.indexOf("://")
+        val withoutScheme = if (schemeIdx >= 0) {
+            val scheme = cleaned.substring(0, schemeIdx).lowercase(Locale.US)
+            if (scheme != "http" && scheme != "https") return ""
+            cleaned.substring(schemeIdx + 3)
+        } else {
+            val beforeSlash = cleaned.substringBefore('/')
+            val colonIdx = beforeSlash.indexOf(':')
+            if (colonIdx >= 0) {
+                val afterColon = beforeSlash.substring(colonIdx + 1)
+                if (afterColon.isEmpty() || !afterColon.all { it.isDigit() }) return ""
+            }
+            cleaned
+        }
         val authority = withoutScheme.substringBefore('/').substringBefore('?').substringBefore('#')
         val hostOnly = authority.substringAfter('@', authority).substringBefore(':')
         return hostOnly.removePrefix("www.")
+    }
+
+    internal fun extractAndroidPackageName(rawUrl: String): String? {
+        val cleaned = rawUrl.trim()
+        val schemeIdx = cleaned.indexOf("://")
+        if (schemeIdx <= 0) return null
+        val scheme = cleaned.substring(0, schemeIdx).lowercase(Locale.US)
+        if (scheme != "android" && scheme != "androidapp") return null
+        val authority = cleaned.substring(schemeIdx + 3)
+            .substringBefore('/')
+            .substringBefore('?')
+            .substringBefore('#')
+        val pkg = authority.substringAfter('@', authority).trim().trimEnd('.')
+        return pkg.takeIf { it.contains('.') && !it.contains(' ') }
     }
 
     private fun List<String>.valueFor(

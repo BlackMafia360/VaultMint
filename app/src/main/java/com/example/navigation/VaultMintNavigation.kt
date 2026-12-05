@@ -49,6 +49,7 @@ import com.example.core.security.VaultLockState
 import com.example.data.models.VaultCategory
 import com.example.features.authenticator.AuthenticatorScreen
 import com.example.features.authenticator.QrScannerScreen
+import com.example.features.autofill.LinkedAutofillScreen
 import com.example.features.dashboard.HomeDashboardScreen
 import com.example.features.generator.PasswordGeneratorScreen
 import com.example.features.lock.OnboardingSetupScreen
@@ -91,6 +92,9 @@ object QrScannerRoute
 
 @Serializable
 object TrashRoute
+
+@Serializable
+object LinkedAutofillRoute
 
 private data class TopLevelTab<T : Any>(
     val route: T,
@@ -360,6 +364,10 @@ private fun UnlockedVaultShell(
                         val pendingCsvImport by viewModel.pendingCsvImport.collectAsStateWithLifecycle()
                         val trashSummaries by viewModel.trashSummaries.collectAsStateWithLifecycle()
                         val trustedBrowserCerts by viewModel.trustedBrowserCerts.collectAsStateWithLifecycle()
+                        val linkedAppBindings by viewModel.linkedAppBindings.collectAsStateWithLifecycle()
+                        val linkedWebBindings by viewModel.linkedWebBindings.collectAsStateWithLifecycle()
+                        val linkedCount = linkedAppBindings.values.sumOf { it.size } +
+                            linkedWebBindings.values.sumOf { it.size }
 
                         SettingsScreen(
                             container = container,
@@ -398,10 +406,12 @@ private fun UnlockedVaultShell(
                             onDownloadDriveBackup = viewModel::downloadDriveBackupForRestore,
                             trashCount = trashSummaries.size,
                             trustedBrowserCerts = trustedBrowserCerts,
+                            linkedAutofillCount = linkedCount,
                             onSetTrustedBrowserCert = viewModel::setTrustedBrowserCert,
                             verifyMasterPassword = viewModel::verifyMasterPassword,
                             getRemainingLockoutMillis = viewModel::getRemainingUnlockLockoutMillis,
                             onOpenTrash = { navController.navigate(TrashRoute) },
+                            onOpenLinkedAutofill = { navController.navigate(LinkedAutofillRoute) },
                             onShowMessage = viewModel::showMessage
                         )
                     }
@@ -415,6 +425,20 @@ private fun UnlockedVaultShell(
                             onPermanentlyDelete = viewModel::permanentlyDeleteItem,
                             onPermanentlyDeleteItems = viewModel::permanentlyDeleteItems,
                             onEmptyTrash = viewModel::emptyTrash,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<LinkedAutofillRoute> {
+                        val vaultItems by viewModel.allSummaries.collectAsStateWithLifecycle()
+                        val linkedAppBindings by viewModel.linkedAppBindings.collectAsStateWithLifecycle()
+                        val linkedWebBindings by viewModel.linkedWebBindings.collectAsStateWithLifecycle()
+                        LinkedAutofillScreen(
+                            vaultItems = vaultItems,
+                            linkedAppBindings = linkedAppBindings,
+                            linkedWebBindings = linkedWebBindings,
+                            onRemoveAppBinding = viewModel::removeLinkedAppBinding,
+                            onRemoveWebBinding = viewModel::removeLinkedWebBinding,
                             onBack = { navController.popBackStack() }
                         )
                     }
