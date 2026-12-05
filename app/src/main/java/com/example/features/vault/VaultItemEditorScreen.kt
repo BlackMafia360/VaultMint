@@ -387,7 +387,17 @@ fun VaultItemEditorScreen(
                             }
                         }
                     }
-                    OutlinedTextField(f5, { onUserActivity(); f5 = it }, label = { Text("Website URL") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = f5,
+                        onValueChange = { onUserActivity(); f5 = it },
+                        label = { Text("Website URL") },
+                        placeholder = { Text("https://example.com") },
+                        supportingText = {
+                            Text("Include the site domain (e.g., https://cutt.ly) for automatic website Autofill.")
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     OutlinedTextField(f7, { onUserActivity(); f7 = it }, label = { Text("Category Label") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(f6, { onUserActivity(); f6 = it }, label = { Text("Notes") }, minLines = 2, modifier = Modifier.fillMaxWidth())
                 }

@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudDone
@@ -41,6 +43,7 @@ import androidx.compose.material.icons.outlined.Password
 import androidx.compose.material.icons.outlined.PrivacyTip
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.UploadFile
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
@@ -147,6 +150,7 @@ fun SettingsScreen(
     getRemainingLockoutMillis: suspend () -> Long = { 0L },
     onOpenTrash: () -> Unit = {},
     onOpenLinkedAutofill: () -> Unit = {},
+    autofillEnabledOverride: Boolean? = null,
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -160,9 +164,35 @@ fun SettingsScreen(
     var showDriveBackupPasswordPrompt by remember { mutableStateOf(false) }
     var showDisableScreenshotWarning by remember { mutableStateOf(false) }
     var showTrustedBrowsersDialog by remember { mutableStateOf(false) }
+    var showAutofillSetupDialog by remember { mutableStateOf(false) }
     var pendingSecurityDowngrade by remember { mutableStateOf<PendingSecurityDowngrade?>(null) }
     var showDowngradeMasterPasswordPrompt by remember { mutableStateOf(false) }
     var downgradeAuthError by remember { mutableStateOf<String?>(null) }
+    var isAutofillEnabled by remember(autofillEnabledOverride) {
+        mutableStateOf(
+            autofillEnabledOverride ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.getSystemService(AutofillManager::class.java)?.hasEnabledAutofillServices() == true
+            } else {
+                false
+            }
+        )
+    }
+    var browserRefreshTick by remember { mutableStateOf(0) }
+    val installedBrowsers = remember(trustedBrowserCerts, browserRefreshTick) {
+        BrowserTrustAllowlist.inspectInstalledKnownBrowsers(context, trustedBrowserCerts)
+    }
+    val trustedInstalledBrowserCount = installedBrowsers.count { it.isPinnedInBuild || it.isUserTrusted }
+    val hasUntrustedBrowserWarning = isAutofillEnabled &&
+        installedBrowsers.isNotEmpty() &&
+        trustedInstalledBrowserCount == 0
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        browserRefreshTick++
+        if (autofillEnabledOverride == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            isAutofillEnabled =
+                context.getSystemService(AutofillManager::class.java)?.hasEnabledAutofillServices() == true
+        }
+    }
 
     fun applySecurityDowngrade(target: PendingSecurityDowngrade) {
         when (target) {
@@ -580,6 +610,117 @@ fun SettingsScreen(
         )
     }
 
+    if (showAutofillSetupDialog) {
+        AlertDialog(
+            onDismissRequest = { showAutofillSetupDialog = false },
+            title = { Text("VaultMint Autofill is Active") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .testTag("autofill_active_dialog"),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        "VaultMint is already selected as your Android Autofill service. If suggestions do not appear on a website, check these steps:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                "1. Android Autofill Service: Active",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                if (installedBrowsers.isNotEmpty()) {
+                                    "2. Approved Browsers: $trustedInstalledBrowserCount of ${installedBrowsers.size} installed browser(s) trusted"
+                                } else {
+                                    "2. Approved Browsers: ${trustedBrowserCerts.size} trusted"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (hasUntrustedBrowserWarning) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                        }
+                    }
+                    Text(
+                        "3. Google Chrome Setup: Open Chrome ⋮ → Settings → Autofill services and select \"Autofill using another service\" so Chrome sends login fields to VaultMint instead of Google Password Manager.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "4. Website URL Match: Open your saved password entry and make sure Website URL includes the domain (e.g., https://cutt.ly).",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            showAutofillSetupDialog = false
+                            showTrustedBrowsersDialog = true
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("autofill_dialog_trust_browsers_button")
+                    ) {
+                        Text("Review Trusted Browsers (${trustedBrowserCerts.size})")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Settings.ACTION_SETTINGS))
+                            }.onFailure {
+                                onShowMessage("Open Android Settings → System → Passwords & autofill.")
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("autofill_dialog_system_settings_button")
+                    ) {
+                        Text("Open Android Settings")
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        TextButton(
+                            onClick = {
+                                runCatching {
+                                    context.getSystemService(AutofillManager::class.java)?.disableAutofillServices()
+                                }
+                                if (autofillEnabledOverride == null) {
+                                    isAutofillEnabled = false
+                                }
+                                showAutofillSetupDialog = false
+                                onShowMessage("VaultMint Autofill turned off. You can re-enable it anytime.")
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("autofill_dialog_disable_button")
+                        ) {
+                            Text("Turn Off VaultMint Autofill")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showAutofillSetupDialog = false },
+                    modifier = Modifier.testTag("autofill_dialog_done_button")
+                ) {
+                    Text("Done")
+                }
+            }
+        )
+    }
+
     if (showLicensesDialog) {
         AlertDialog(
             onDismissRequest = { showLicensesDialog = false },
@@ -606,7 +747,9 @@ fun SettingsScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("settings_lazy_list"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
@@ -1085,23 +1228,8 @@ fun SettingsScreen(
         }
 
         // Android Autofill
-        item {
+        item(key = "autofill") {
             SectionHeader(stringResource(R.string.settings_autofill))
-            var isAutofillEnabled by remember {
-                mutableStateOf(
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        context.getSystemService(AutofillManager::class.java)?.hasEnabledAutofillServices() == true
-                    } else {
-                        false
-                    }
-                )
-            }
-            LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    isAutofillEnabled =
-                        context.getSystemService(AutofillManager::class.java)?.hasEnabledAutofillServices() == true
-                }
-            }
             VaultCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1109,7 +1237,37 @@ fun SettingsScreen(
                 ) {
                     Icon(Icons.Outlined.Password, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Android Autofill Service", style = MaterialTheme.typography.titleSmall)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("Android Autofill Service", style = MaterialTheme.typography.titleSmall)
+                            if (isAutofillEnabled) {
+                                Surface(
+                                    shape = MaterialTheme.shapes.extraSmall,
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    modifier = Modifier.testTag("autofill_active_badge")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.CheckCircle,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(12.dp),
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        Text(
+                                            text = "Active",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         Text(
                             if (isAutofillEnabled) {
                                 "VaultMint is active as your system Autofill service."
@@ -1122,18 +1280,59 @@ fun SettingsScreen(
                     }
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    if (hasUntrustedBrowserWarning) {
+                        Spacer(Modifier.height(10.dp))
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("autofill_untrusted_browser_warning")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.WarningAmber,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                    Text(
+                                        text = "No browser is approved yet. Approve Chrome or your browser in Trusted Browsers below so website logins auto-match.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { showTrustedBrowsersDialog = true },
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                ) {
+                                    Text("Approve Browsers")
+                                }
+                            }
+                        }
+                    }
                     Spacer(Modifier.height(10.dp))
                     OutlinedButton(
                         onClick = {
-                            val intent = Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE).apply {
-                                data = Uri.parse("package:${context.packageName}")
+                            if (isAutofillEnabled) {
+                                showAutofillSetupDialog = true
+                            } else {
+                                val intent = Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE).apply {
+                                    data = Uri.parse("package:${context.packageName}")
+                                }
+                                runCatching { context.startActivity(intent) }
+                                    .onFailure { onShowMessage("Open Android Settings → System → Passwords & autofill.") }
                             }
-                            runCatching { context.startActivity(intent) }
-                                .onFailure { onShowMessage("Open Android Settings → System → Passwords & autofill.") }
                         },
                         modifier = Modifier.fillMaxWidth().testTag("configure_autofill_button")
                     ) {
-                        Text(if (isAutofillEnabled) "Autofill Settings" else "Enable Autofill in Android Settings")
+                        Text(if (isAutofillEnabled) "Autofill Status & Setup Guide" else "Enable Autofill in Android Settings")
                     }
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(

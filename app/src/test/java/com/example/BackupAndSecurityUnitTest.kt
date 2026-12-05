@@ -710,5 +710,56 @@ class BackupAndSecurityUnitTest {
         assertEquals("+15550101", personal.phone)
         assertEquals("me@example.test", personal.email)
     }
+
+    @Test
+    fun `assist structure parser detects html email and password inputs while ignoring wrappers and buttons`() {
+        val htmlEmail = com.example.features.autofill.AssistStructureParser.classifyNode(
+            hints = emptyList(),
+            inputType = 0,
+            idEntry = "",
+            hintText = "E-mail",
+            htmlTag = "input",
+            htmlAttributes = listOf("type" to "email", "name" to "email", "autocomplete" to "email")
+        )
+        assertTrue(htmlEmail.isUsername)
+        assertFalse(htmlEmail.isPassword)
+        assertFalse(htmlEmail.isOtp)
+
+        val htmlPassword = com.example.features.autofill.AssistStructureParser.classifyNode(
+            hints = emptyList(),
+            inputType = 0,
+            idEntry = "",
+            hintText = "",
+            htmlTag = "input",
+            htmlAttributes = listOf("type" to "password", "name" to "password", "autocomplete" to "current-password")
+        )
+        assertTrue(htmlPassword.isPassword)
+        assertFalse(htmlPassword.isUsername)
+        assertFalse(htmlPassword.isOtp)
+
+        // Wrapper <div> with id="password-group" must NOT capture password autofillId
+        val wrapperDiv = com.example.features.autofill.AssistStructureParser.classifyNode(
+            hints = emptyList(),
+            inputType = 0,
+            idEntry = "",
+            hintText = "",
+            htmlTag = "div",
+            htmlAttributes = listOf("id" to "password-group", "class" to "email-row")
+        )
+        assertFalse(wrapperDiv.isPassword)
+        assertFalse(wrapperDiv.isUsername)
+
+        // Submit / hidden / search inputs must NEVER capture credential autofillIds
+        val hiddenPwd = com.example.features.autofill.AssistStructureParser.classifyNode(
+            hints = emptyList(),
+            inputType = 0,
+            idEntry = "password",
+            hintText = "",
+            htmlTag = "input",
+            htmlAttributes = listOf("type" to "hidden", "name" to "password")
+        )
+        assertFalse(hiddenPwd.isPassword)
+        assertFalse(hiddenPwd.isUsername)
+    }
 }
 

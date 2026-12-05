@@ -71,6 +71,83 @@ object AssistStructureParser {
             )
     }
 
+    private val IGNORED_HTML_TYPES = setOf(
+        "hidden", "submit", "button", "checkbox", "radio", "reset", "file", "image", "search"
+    )
+
+    private fun containsEmailToken(value: String): Boolean =
+        value.contains("email") || value.contains("e-mail")
+
+    internal data class NodeClassification(
+        val isOtp: Boolean,
+        val isPassword: Boolean,
+        val isUsername: Boolean
+    )
+
+    internal fun classifyNode(
+        hints: List<String>,
+        inputType: Int,
+        idEntry: String,
+        hintText: String,
+        htmlTag: String?,
+        htmlAttributes: List<Pair<String, String>>
+    ): NodeClassification {
+        val normHints = hints.map { it.lowercase() }
+        val normId = idEntry.lowercase()
+        val normHint = hintText.lowercase()
+        val normHtmlTag = htmlTag?.lowercase().orEmpty()
+        val htmlPairs = htmlAttributes.associate { it.first.lowercase() to it.second.lowercase() }
+        val htmlAttrs = htmlPairs.entries.joinToString(" ") { "${it.key}=${it.value}" }
+        val htmlType = htmlPairs["type"].orEmpty()
+        if (htmlType in IGNORED_HTML_TYPES) {
+            return NodeClassification(isOtp = false, isPassword = false, isUsername = false)
+        }
+
+        // Only inspect HTML metadata on <input> elements (or native Views with no htmlTag)
+        // so wrapper <div>/<form>/<label> elements do not capture field AutofillIds.
+        val isHtmlInput = normHtmlTag.isEmpty() || normHtmlTag == "input"
+        val htmlAutocomplete = htmlPairs["autocomplete"].orEmpty()
+        val htmlName = htmlPairs["name"].orEmpty()
+        val htmlId = htmlPairs["id"].orEmpty()
+        val htmlPlaceholder = htmlPairs["placeholder"].orEmpty()
+
+        val isOtp = normHints.any { h -> OTP_KEYWORDS.any { k -> h.contains(k) } } ||
+            OTP_KEYWORDS.any { k ->
+                normId.contains(k) || normHint.contains(k) || (isHtmlInput && htmlAttrs.contains(k))
+            }
+
+        val isPassword = !isOtp && (
+            normHints.any { it.contains("password") } ||
+                isPasswordInputType(inputType) ||
+                normId.contains("password") ||
+                normHint.contains("password") ||
+                (isHtmlInput && (
+                    htmlType == "password" ||
+                        htmlAutocomplete.contains("password") ||
+                        htmlName.contains("password") ||
+                        htmlId.contains("password") ||
+                        htmlPlaceholder.contains("password")
+                    ))
+            )
+
+        val isUsername = !isOtp && !isPassword && (
+            normHints.any { it.contains("username") || containsEmailToken(it) } ||
+                isEmailOrUsernameInputType(inputType) ||
+                normId.contains("user") || containsEmailToken(normId) ||
+                normHint.contains("username") || containsEmailToken(normHint) ||
+                (isHtmlInput && (
+                    htmlType == "email" ||
+                        htmlAutocomplete.contains("username") ||
+                        containsEmailToken(htmlAutocomplete) ||
+                        htmlName.contains("user") || containsEmailToken(htmlName) || htmlName == "login" ||
+                        htmlId.contains("user") || containsEmailToken(htmlId) || htmlId == "login" ||
+                        htmlPlaceholder.contains("username") || containsEmailToken(htmlPlaceholder)
+                    ))
+            )
+
+        return NodeClassification(isOtp = isOtp, isPassword = isPassword, isUsername = isUsername)
+    }
+
     fun parse(structure: AssistStructure): ParsedAutofillFields {
         var usernameId: AutofillId? = null
         var usernameDomain: String? = null
@@ -84,43 +161,28 @@ object AssistStructureParser {
             val root = structure.getWindowNodeAt(i).rootViewNode
             traverseNode(root, inheritedWebDomain = null) { node, scopedWebDomain ->
                 val autofillId = node.autofillId ?: return@traverseNode
-                val hints = node.autofillHints?.map { it.lowercase() }.orEmpty()
-                val inputType = node.inputType
-                val idEntry = node.idEntry?.lowercase().orEmpty()
-                val hintText = node.hint?.lowercase().orEmpty()
-                val htmlAttrs = node.htmlInfo?.attributes
-                    ?.joinToString(" ") { "${it.first.lowercase()}=${it.second.lowercase()}" }
+                val htmlAttrsList = node.htmlInfo?.attributes
+                    ?.map { it.first to it.second }
                     .orEmpty()
-
-                val isOtp = hints.any { h -> OTP_KEYWORDS.any { k -> h.contains(k) } } ||
-                    OTP_KEYWORDS.any { k ->
-                        idEntry.contains(k) || hintText.contains(k) || htmlAttrs.contains(k)
-                    }
-
-                val isPassword = !isOtp && (
-                    hints.any { it.contains("password") } ||
-                        isPasswordInputType(inputType) ||
-                        idEntry.contains("password") ||
-                        hintText.contains("password")
-                    )
-
-                val isUsername = !isOtp && !isPassword && (
-                    hints.any { it.contains("username") || it.contains("email") } ||
-                        isEmailOrUsernameInputType(inputType) ||
-                        idEntry.contains("user") || idEntry.contains("email") ||
-                        hintText.contains("username") || hintText.contains("email")
-                    )
+                val cls = classifyNode(
+                    hints = node.autofillHints?.toList().orEmpty(),
+                    inputType = node.inputType,
+                    idEntry = node.idEntry.orEmpty(),
+                    hintText = node.hint?.toString().orEmpty(),
+                    htmlTag = node.htmlInfo?.tag,
+                    htmlAttributes = htmlAttrsList
+                )
 
                 when {
-                    isOtp && otpId == null -> {
+                    cls.isOtp && otpId == null -> {
                         otpId = autofillId
                         otpDomain = scopedWebDomain
                     }
-                    isPassword && passwordId == null -> {
+                    cls.isPassword && passwordId == null -> {
                         passwordId = autofillId
                         passwordDomain = scopedWebDomain
                     }
-                    isUsername && usernameId == null -> {
+                    cls.isUsername && usernameId == null -> {
                         usernameId = autofillId
                         usernameDomain = scopedWebDomain
                     }

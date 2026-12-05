@@ -25,6 +25,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTouchInput
 import com.example.data.models.TotpAlgorithm
 import com.example.data.models.VaultCategory
@@ -1117,5 +1118,60 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithText("• 1 Wi-Fi network(s) → Vault → Wi-Fi").assertExists()
         composeTestRule.onNodeWithTag("confirm_csv_import_button").performClick()
         assertTrue(confirmed)
+    }
+
+    @Test
+    fun `settings screen shows active badge and opens autofill setup dialog instead of no-op when already enabled`() {
+        val app = ApplicationProvider.getApplicationContext<VaultMintApplication>()
+
+        composeTestRule.setContent {
+            VaultMintTheme {
+                com.example.features.settings.SettingsScreen(
+                    container = app.container,
+                    prefs = com.example.data.local.AppSecurityPreferences(),
+                    biometricCapability = com.example.core.biometric.BiometricCapability.HARDWARE_UNAVAILABLE,
+                    backupStatus = com.example.data.models.VaultBackupStatus(),
+                    driveHistory = emptyList(),
+                    pendingRestore = null,
+                    onSetThemeMode = {},
+                    onSetAutoLock = {},
+                    onSetLockOnBackground = {},
+                    onSetRequireReauth = {},
+                    onSetClipboardTimeout = {},
+                    onEnableBiometricCipher = {},
+                    onDisableBiometric = {},
+                    onChangeMasterPassword = { _, _, _, _ -> },
+                    onExportBackupToUri = { _, _ -> },
+                    onPrepareRestoreFromUri = {},
+                    onDecryptPendingRestore = {},
+                    onConfirmPendingRestore = {},
+                    onCancelPendingRestore = {},
+                    onBeginExternalFlow = {},
+                    onEndExternalFlow = {},
+                    onRequestDriveAuth = { com.example.core.backup.DriveAuthOutcome.Failed("unused") },
+                    onDriveConsentResult = {},
+                    onDriveConnectedDirect = {},
+                    onDisconnectDrive = {},
+                    onUploadDriveBackup = { _, _, _ -> },
+                    onRestoreLatestDriveBackup = { _, _ -> },
+                    onRefreshDriveHistory = {},
+                    onDownloadDriveBackup = { _, _, _, _ -> },
+                    autofillEnabledOverride = true,
+                    onShowMessage = {}
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("settings_lazy_list").performScrollToKey("autofill")
+        composeTestRule.onNodeWithTag("configure_autofill_button").performScrollTo()
+        composeTestRule.onNodeWithTag("autofill_active_badge").assertExists()
+        composeTestRule.onNodeWithText("Autofill Status & Setup Guide").assertExists()
+
+        composeTestRule.onNodeWithTag("configure_autofill_button").performClick()
+        composeTestRule.onNodeWithTag("autofill_active_dialog").assertExists()
+        composeTestRule.onNodeWithText("VaultMint Autofill is Active").assertExists()
+
+        composeTestRule.onNodeWithTag("autofill_dialog_trust_browsers_button").performClick()
+        composeTestRule.onNodeWithText("Trusted Browsers for Autofill").assertExists()
     }
 }
