@@ -22,8 +22,10 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,6 +44,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import com.example.CsvImportDestination
 import com.example.SecurityRecommendationTarget
 import com.example.VaultMintContainer
 import com.example.VaultViewModel
@@ -187,11 +190,39 @@ private fun UnlockedVaultShell(
     val currentDestination = backStackEntry?.destination
     val snackbarHostState = remember { SnackbarHostState() }
 
+    fun navigateTopLevel(route: Any) {
+        viewModel.recordActivity()
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
-    LaunchedEffect(statusMessage) {
+    val csvImportDestinationHint by viewModel.csvImportDestinationHint.collectAsStateWithLifecycle()
+    LaunchedEffect(statusMessage, csvImportDestinationHint) {
         statusMessage?.let { msg ->
-            snackbarHostState.showSnackbar(msg)
+            val destHint = csvImportDestinationHint
+            val actionLabel = when (destHint) {
+                CsvImportDestination.VAULT -> "Open Vault"
+                CsvImportDestination.AUTHENTICATOR -> "Open 2FA"
+                null -> null
+            }
+            val result = snackbarHostState.showSnackbar(
+                message = msg,
+                actionLabel = actionLabel,
+                duration = if (actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short
+            )
             viewModel.clearStatusMessage()
+            if (result == SnackbarResult.ActionPerformed && destHint != null) {
+                when (destHint) {
+                    CsvImportDestination.VAULT -> navigateTopLevel(VaultRoute)
+                    CsvImportDestination.AUTHENTICATOR -> navigateTopLevel(AuthenticatorRoute)
+                }
+            }
         }
     }
 
@@ -205,17 +236,6 @@ private fun UnlockedVaultShell(
     val showFab = currentDestination?.let { dest ->
         dest.hasRoute<HomeRoute>() || dest.hasRoute<VaultRoute>()
     } ?: false
-
-    fun navigateTopLevel(route: Any) {
-        viewModel.recordActivity()
-        navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) {
-                saveState = true
-            }
-            launchSingleTop = true
-            restoreState = true
-        }
-    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
@@ -382,6 +402,7 @@ private fun UnlockedVaultShell(
                         val driveHistory by viewModel.driveHistory.collectAsStateWithLifecycle()
                         val pendingRestore by viewModel.pendingRestore.collectAsStateWithLifecycle()
                         val pendingCsvImport by viewModel.pendingCsvImport.collectAsStateWithLifecycle()
+                        val settingsBusy by viewModel.isBusy.collectAsStateWithLifecycle()
                         val trashSummaries by viewModel.trashSummaries.collectAsStateWithLifecycle()
                         val trustedBrowserCerts by viewModel.trustedBrowserCerts.collectAsStateWithLifecycle()
                         val linkedAppBindings by viewModel.linkedAppBindings.collectAsStateWithLifecycle()
@@ -397,6 +418,7 @@ private fun UnlockedVaultShell(
                             driveHistory = driveHistory,
                             pendingRestore = pendingRestore,
                             pendingCsvImport = pendingCsvImport,
+                            isBusy = settingsBusy,
                             onSetThemeMode = viewModel::setThemeMode,
                             onSetAutoLock = viewModel::setAutoLockTimeout,
                             onSetLockOnBackground = viewModel::setLockOnBackground,

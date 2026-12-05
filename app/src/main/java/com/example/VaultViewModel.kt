@@ -119,6 +119,11 @@ data class PendingCsvImportState(
     val error: String? = null
 )
 
+enum class CsvImportDestination {
+    VAULT,
+    AUTHENTICATOR
+}
+
 class VaultViewModel(
     private val appContext: Context,
     private val container: VaultMintContainer
@@ -180,6 +185,9 @@ class VaultViewModel(
 
     private val _pendingCsvImport = MutableStateFlow<PendingCsvImportState?>(null)
     val pendingCsvImport: StateFlow<PendingCsvImportState?> = _pendingCsvImport.asStateFlow()
+
+    private val _csvImportDestinationHint = MutableStateFlow<CsvImportDestination?>(null)
+    val csvImportDestinationHint: StateFlow<CsvImportDestination?> = _csvImportDestinationHint.asStateFlow()
 
     private var lastDriveAccessToken: String? = null
     private var pendingOnboardingMasterPassword: CharArray? = null
@@ -426,6 +434,7 @@ class VaultViewModel(
 
     fun clearStatusMessage() {
         _statusMessage.value = null
+        _csvImportDestinationHint.value = null
     }
 
     fun showMessage(message: String) {
@@ -1092,11 +1101,8 @@ class VaultViewModel(
                         out.toByteArray()
                     } ?: throw IllegalStateException("Unable to read selected file.")
 
-                    val hasNullByte = bytes.take(4096).any { it == 0.toByte() }
-                    require(!hasNullByte) {
-                        "This file appears to be binary, not a text .csv file. Export passwords as CSV from Google Chrome or Bitwarden."
-                    }
-                    name to String(bytes, Charsets.UTF_8)
+                    val rawText = CsvVaultImporter.decodeCsvBytes(bytes)
+                    name to rawText
                 }
                 val preview = withContext(Dispatchers.Default) {
                     CsvVaultImporter.parseCsv(rawCsv)
@@ -1123,6 +1129,7 @@ class VaultViewModel(
     }
 
     fun confirmPendingCsvImport() {
+        if (_isBusy.value) return
         val pending = _pendingCsvImport.value ?: return
         val preview = pending.preview ?: return
         _isBusy.value = true
@@ -1133,11 +1140,48 @@ class VaultViewModel(
                     updateIfNewerById = false
                 )
                 registerImportedAuthFolders(preview.items)
+                if (result.addedCount > 0) {
+                    // Clear active vault filters so newly imported items are immediately visible
+                    _searchQuery.value = ""
+                    _selectedCategory.value = null
+                    _favoritesOnly.value = false
+                    val hasNonAuth = preview.items.any { it.category != VaultCategory.AUTHENTICATOR }
+                    _csvImportDestinationHint.value = if (hasNonAuth) {
+                        CsvImportDestination.VAULT
+                    } else {
+                        CsvImportDestination.AUTHENTICATOR
+                    }
+                } else {
+                    _csvImportDestinationHint.value = null
+                }
                 _pendingCsvImport.value = null
                 _statusMessage.value = buildString {
-                    append("CSV import complete • Added ${result.addedCount} item(s)")
-                    if (result.skippedCount > 0) append(", skipped ${result.skippedCount} duplicate(s)")
-                    append(".")
+                    if (result.addedCount > 0) {
+                        append("CSV import complete • Added ${result.addedCount} item(s)")
+                        val summaryParts = buildList {
+                            if (preview.passwordCount > 0) add("${preview.passwordCount} password(s)")
+                            if (preview.authenticatorCount > 0) add("${preview.authenticatorCount} 2FA key(s)")
+                            if (preview.noteCount > 0) add("${preview.noteCount} note(s)")
+                            if (preview.wifiCount > 0) add("${preview.wifiCount} Wi-Fi")
+                            if (preview.apiKeyCount > 0) add("${preview.apiKeyCount} API key(s)")
+                            if (preview.recoveryCount > 0) add("${preview.recoveryCount} recovery")
+                            if (preview.personalInfoCount > 0) add("${preview.personalInfoCount} personal")
+                        }
+                        if (summaryParts.isNotEmpty()) {
+                            append(" (")
+                            append(summaryParts.joinToString(", "))
+                            append(")")
+                        }
+                        if (result.skippedCount > 0) append(", skipped ${result.skippedCount} duplicate(s)")
+                        append(".")
+                    } else {
+                        append("No new items added")
+                        if (result.skippedCount > 0) {
+                            append(" • All ${result.skippedCount} item(s) are already in your vault.")
+                        } else {
+                            append(".")
+                        }
+                    }
                 }
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines.CancellationException) throw t

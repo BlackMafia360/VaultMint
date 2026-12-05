@@ -629,5 +629,86 @@ class BackupAndSecurityUnitTest {
             ).map { it.id }
         )
     }
+
+    @Test
+    fun `csv importer decodes utf16 handles excel sep directive tsv and extracts 2fa from password manager csvs`() {
+        // UTF-16LE with BOM + Excel sep=; directive + 1Password/Proton style TOTP column
+        val rawText = "sep=;\r\n" +
+            "Title;Website URL;User Name;Password;OTP Auth;Notes;Vault\r\n" +
+            "GitHub;https://github.com;octocat;OctoPass!99;otpauth://totp/GitHub:octocat?secret=JBSWY3DPEHPK3PXP&issuer=GitHub;Work git;Engineering\r\n"
+        val utf16LeWithBom = byteArrayOf(0xFF.toByte(), 0xFE.toByte()) +
+            rawText.toByteArray(Charsets.UTF_16LE)
+
+        val decoded = CsvVaultImporter.decodeCsvBytes(utf16LeWithBom)
+        val preview = CsvVaultImporter.parseCsv(decoded, nowMillis = 12_000L)
+        assertEquals(1, preview.passwordCount)
+        assertEquals(1, preview.authenticatorCount)
+        assertEquals(2, preview.items.size)
+
+        val pw = preview.items.first { it.category == VaultCategory.PASSWORD }.payload as VaultSecretPayload.PasswordAccount
+        assertEquals("GitHub", pw.serviceName)
+        assertEquals("octocat", pw.username)
+        assertEquals("OctoPass!99", pw.password)
+        assertEquals("Engineering", pw.categoryLabel)
+
+        val totp = preview.items.first { it.category == VaultCategory.AUTHENTICATOR }.payload as VaultSecretPayload.AuthenticatorAccount
+        assertEquals("GitHub", totp.issuer)
+        assertEquals("octocat", totp.accountName)
+        assertEquals("JBSWY3DPEHPK3PXP", totp.secretBase32)
+        assertEquals("Engineering", totp.folderName)
+
+        // Binary ZIP bytes still rejected by decodeCsvBytes
+        assertThrows(IllegalArgumentException::class.java) {
+            CsvVaultImporter.decodeCsvBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x00, 0x14))
+        }
+
+        // Tab-delimited TSV standalone 2FA CSV
+        val tsv2fa = "Issuer\tAccount\tSecret\tFolder\nCloudflare\tadmin@site.test\tJBSWY3DPEHPK3PXQ\tInfra\n"
+        val tsvPreview = CsvVaultImporter.parseCsv(tsv2fa, nowMillis = 13_000L)
+        assertEquals(0, tsvPreview.passwordCount)
+        assertEquals(1, tsvPreview.authenticatorCount)
+        val tsvTotp = tsvPreview.items.single().payload as VaultSecretPayload.AuthenticatorAccount
+        assertEquals("Cloudflare", tsvTotp.issuer)
+        assertEquals("admin@site.test", tsvTotp.accountName)
+        assertEquals("Infra", tsvTotp.folderName)
+    }
+
+    @Test
+    fun `csv importer routes passwords 2fa notes wifi api keys recovery and personal info to matching categories`() {
+        val multiCsv = """
+            type,name,url,username,password,totp,notes,folder,ssid,api_key,recovery_codes,full_name,phone
+            login,Portal,https://portal.example,user1,Pass!111,JBSWY3DPEHPK3PXP,Main login,Work,,,,,
+            note,Safe Note,,,,,Top secret note,Private,,,,,
+            wifi,Home Fiber,,,WifiPass!99,,Guest info,Network,MyHomeWifi,,,,
+            api,OpenAI Key,https://api.openai.com,,,,Org key,Dev,,sk-test-12345,,,
+            recovery,GitHub Backup,,,,,,Dev,,,CODE-1111;CODE-2222,,
+            identity,My Profile,,me@example.test,,,,Personal,,,,Alice Smith,+15550101
+        """.trimIndent()
+
+        val preview = CsvVaultImporter.parseCsv(multiCsv, nowMillis = 15_000L)
+        assertEquals(1, preview.passwordCount)
+        assertEquals(1, preview.authenticatorCount)
+        assertEquals(1, preview.noteCount)
+        assertEquals(1, preview.wifiCount)
+        assertEquals(1, preview.apiKeyCount)
+        assertEquals(1, preview.recoveryCount)
+        assertEquals(1, preview.personalInfoCount)
+        assertEquals(7, preview.items.size)
+
+        val wifi = preview.items.first { it.category == VaultCategory.WIFI }.payload as VaultSecretPayload.WifiNetwork
+        assertEquals("MyHomeWifi", wifi.networkName)
+        assertEquals("WifiPass!99", wifi.password)
+
+        val api = preview.items.first { it.category == VaultCategory.API_KEY }.payload as VaultSecretPayload.ApiKeyToken
+        assertEquals("sk-test-12345", api.apiKey)
+
+        val recovery = preview.items.first { it.category == VaultCategory.RECOVERY_CODES }.payload as VaultSecretPayload.RecoveryCodes
+        assertEquals(listOf("CODE-1111", "CODE-2222"), recovery.codes.map { it.code })
+
+        val personal = preview.items.first { it.category == VaultCategory.PERSONAL_INFO }.payload as VaultSecretPayload.PersonalInfo
+        assertEquals("Alice Smith", personal.fullName)
+        assertEquals("+15550101", personal.phone)
+        assertEquals("me@example.test", personal.email)
+    }
 }
 

@@ -368,8 +368,9 @@ fun VaultListScreen(
                     contentScale = ContentScale.Crop
                 )
                 Spacer(Modifier.height(16.dp))
+                val hasFilters = searchQuery.isNotBlank() || selectedCategory != null || favoritesOnly
                 Text(
-                    text = if (searchQuery.isNotBlank() || selectedCategory != null || favoritesOnly) {
+                    text = if (hasFilters) {
                         "No matching vault items"
                     } else {
                         "Your encrypted vault is empty"
@@ -378,10 +379,27 @@ fun VaultListScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Tap the + button below to store passwords, 2FA secrets, recovery codes, API keys, Wi-Fi, notes, or personal info.",
+                    text = if (hasFilters) {
+                        "Try clearing your search or category filters to view all items."
+                    } else {
+                        "Tap the + button below to store passwords, 2FA secrets, recovery codes, API keys, Wi-Fi, notes, or personal info."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (hasFilters) {
+                    Spacer(Modifier.height(10.dp))
+                    TextButton(
+                        onClick = {
+                            onSearchChange("")
+                            onSelectCategory(null)
+                            onToggleFavoritesOnly(false)
+                        },
+                        modifier = Modifier.testTag("vault_clear_filters_button")
+                    ) {
+                        Text("Clear filters")
+                    }
+                }
             }
         } else {
             LazyColumn(

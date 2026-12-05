@@ -47,6 +47,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -110,6 +111,7 @@ fun SettingsScreen(
     driveHistory: List<BackupHistoryEntry>,
     pendingRestore: PendingRestoreState?,
     pendingCsvImport: PendingCsvImportState? = null,
+    isBusy: Boolean = false,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetAutoLock: (AutoLockTimeout) -> Unit,
     onSetLockOnBackground: (Boolean) -> Unit,
@@ -305,6 +307,7 @@ fun SettingsScreen(
             CsvImportConfirmationDialog(
                 sourceLabel = csvState.sourceLabel,
                 preview = preview,
+                isBusy = isBusy,
                 onDismiss = onCancelPendingCsvImport,
                 onConfirmImport = onConfirmPendingCsvImport
             )
@@ -321,6 +324,8 @@ fun SettingsScreen(
                             "text/csv",
                             "text/comma-separated-values",
                             "application/csv",
+                            "text/tab-separated-values",
+                            "application/vnd.ms-excel",
                             "text/plain",
                             "*/*"
                         )
@@ -594,6 +599,10 @@ fun SettingsScreen(
                 TextButton(onClick = { showLicensesDialog = false }) { Text("Close") }
             }
         )
+    }
+
+    if (isBusy) {
+        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
     }
 
     LazyColumn(
@@ -1059,6 +1068,8 @@ fun SettingsScreen(
                                 "text/csv",
                                 "text/comma-separated-values",
                                 "application/csv",
+                                "text/tab-separated-values",
+                                "application/vnd.ms-excel",
                                 "text/plain",
                                 "*/*"
                             )

@@ -378,11 +378,12 @@ fun RestoreConfirmationDialog(
 fun CsvImportConfirmationDialog(
     sourceLabel: String,
     preview: CsvImportPreview,
+    isBusy: Boolean = false,
     onDismiss: () -> Unit,
     onConfirmImport: () -> Unit
 ) {
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isBusy) onDismiss() },
         icon = {
             Icon(
                 imageVector = Icons.Outlined.FileUpload,
@@ -413,13 +414,46 @@ fun CsvImportConfirmationDialog(
                             color = MaterialTheme.colorScheme.primary
                         )
                         if (preview.passwordCount > 0) {
-                            Text("• ${preview.passwordCount} Password account(s)", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                "• ${preview.passwordCount} Password account(s) → Vault → Passwords",
+                                style = MaterialTheme.typography.bodySmall
+                            )
                         }
                         if (preview.authenticatorCount > 0) {
-                            Text("• ${preview.authenticatorCount} 2FA Authenticator key(s)", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                "• ${preview.authenticatorCount} 2FA Authenticator key(s) → Authenticator tab",
+                                style = MaterialTheme.typography.bodySmall
+                            )
                         }
                         if (preview.noteCount > 0) {
-                            Text("• ${preview.noteCount} Secure note(s)", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                "• ${preview.noteCount} Secure note(s) → Vault → Notes",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        if (preview.wifiCount > 0) {
+                            Text(
+                                "• ${preview.wifiCount} Wi-Fi network(s) → Vault → Wi-Fi",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        if (preview.apiKeyCount > 0) {
+                            Text(
+                                "• ${preview.apiKeyCount} API key(s) & token(s) → Vault → API Keys",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        if (preview.recoveryCount > 0) {
+                            Text(
+                                "• ${preview.recoveryCount} Recovery code set(s) → Vault → Recovery",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        if (preview.personalInfoCount > 0) {
+                            Text(
+                                "• ${preview.personalInfoCount} Personal info entry(s) → Vault → Personal",
+                                style = MaterialTheme.typography.bodySmall
+                            )
                         }
                         if (preview.skippedRows > 0) {
                             Text(
@@ -444,13 +478,17 @@ fun CsvImportConfirmationDialog(
         confirmButton = {
             Button(
                 onClick = onConfirmImport,
+                enabled = !isBusy,
                 modifier = Modifier.testTag("confirm_csv_import_button")
             ) {
-                Text("Merge into Vault")
+                Text(if (isBusy) "Importing..." else "Merge into Vault")
             }
         },
         dismissButton = {
-            OutlinedButton(onClick = onDismiss) {
+            OutlinedButton(
+                onClick = onDismiss,
+                enabled = !isBusy
+            ) {
                 Text("Cancel")
             }
         }

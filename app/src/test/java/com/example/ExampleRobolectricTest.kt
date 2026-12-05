@@ -1048,8 +1048,74 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("confirm_onboarding_restore_button").performClick()
         assertTrue(confirmRestoreClicked)
     }
+
+    @Test
+    fun `csv import merges parsed categories into repository and updates observeSummaries live`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.deleteDatabase(VaultRoomDatabase.DATABASE_NAME)
+        val prefs = com.example.data.local.VaultPreferencesStore(context)
+        val session = com.example.core.security.VaultSessionManager()
+        val bio = com.example.core.biometric.KeystoreBiometricManager(context)
+        val repo = com.example.data.repository.VaultRepositoryImpl(
+            context = context,
+            preferencesStore = prefs,
+            sessionManager = session,
+            biometricManager = bio,
+            customOpenHelperFactoryProvider = { FrameworkSQLiteOpenHelperFactory() }
+        )
+
+        try {
+            repo.initializeVault("CsvTest-Master-Pass!12".toCharArray())
+            val csv = """
+                name,url,username,password,totp,note,folder
+                GitHub,https://github.com,octocat,GitSecret!99,JBSWY3DPEHPK3PXP,Work repo,Work
+                Bank,https://bank.example,alice@bank.test,BankPass!88,,Checking,Finance
+            """.trimIndent()
+
+            val preview = com.example.core.backup.CsvVaultImporter.parseCsv(csv, nowMillis = 20_000L)
+            val result = repo.mergeItems(preview.items, updateIfNewerById = false)
+            assertEquals(3, result.addedCount)
+
+            val summaries = repo.observeSummaries().first { it.size == 3 }
+            assertEquals(2, summaries.count { it.category == VaultCategory.PASSWORD })
+            assertEquals(1, summaries.count { it.category == VaultCategory.AUTHENTICATOR })
+            assertTrue(summaries.any { it.title == "GitHub" && it.category == VaultCategory.PASSWORD })
+            assertTrue(summaries.any { it.title == "GitHub" && it.category == VaultCategory.AUTHENTICATOR })
+            assertTrue(summaries.any { it.title == "Bank" && it.category == VaultCategory.PASSWORD })
+        } finally {
+            repo.lockVault()
+            context.deleteDatabase(VaultRoomDatabase.DATABASE_NAME)
+        }
+    }
+
+    @Test
+    fun `csv import confirmation dialog displays target locations for every imported category`() {
+        val preview = com.example.core.backup.CsvVaultImporter.parseCsv(
+            """
+            type,name,url,username,password,totp,notes,ssid
+            login,GitHub,https://github.com,octo,Pass!123,JBSWY3DPEHPK3PXP,,
+            note,Recovery Note,,,,,Backup note,
+            wifi,Home,,,,,,"MySSID"
+            """.trimIndent()
+        )
+        var confirmed = false
+
+        composeTestRule.setContent {
+            VaultMintTheme {
+                com.example.ui.components.CsvImportConfirmationDialog(
+                    sourceLabel = "export.csv",
+                    preview = preview,
+                    onDismiss = {},
+                    onConfirmImport = { confirmed = true }
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("• 1 Password account(s) → Vault → Passwords").assertExists()
+        composeTestRule.onNodeWithText("• 1 2FA Authenticator key(s) → Authenticator tab").assertExists()
+        composeTestRule.onNodeWithText("• 1 Secure note(s) → Vault → Notes").assertExists()
+        composeTestRule.onNodeWithText("• 1 Wi-Fi network(s) → Vault → Wi-Fi").assertExists()
+        composeTestRule.onNodeWithTag("confirm_csv_import_button").performClick()
+        assertTrue(confirmed)
+    }
 }
-
-
-
-
