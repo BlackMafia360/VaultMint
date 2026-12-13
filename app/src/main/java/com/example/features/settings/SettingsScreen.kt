@@ -795,13 +795,34 @@ fun SettingsScreen(
                         }
                     }
                     Text(
-                        "3. Browsers Supported: Works with Chrome, Firefox, Brave, Edge, Samsung Internet, Opera, Vivaldi, and DuckDuckGo. Other browsers usually work immediately after Step 2; only Chrome asks for Chrome ⋮ → Settings → Autofill services → \"Autofill using another service\".",
+                        "3. Chrome Setup (Important): Modern Google Chrome defaults to Google Password Manager and blocks third-party Save/Fill prompts until enabled. Tap \"Open Chrome Autofill Settings\" below and select \"Autofill using another service\". (Firefox, Brave, Edge, Samsung Internet, Opera, Vivaldi, and DuckDuckGo work immediately after Step 2.)",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Text(
-                        "4. Native Apps & Site URLs: Saved password entries should include Website URL (e.g., https://cutt.ly). In native Android apps, tap \"Search VaultMint\" once to link the app securely.",
+                        "4. Saving & Native Apps: Once active, creating or signing into a website prompts to save your login in VaultMint. For native Android apps, tap \"Search VaultMint...\" once to link the app securely.",
                         style = MaterialTheme.typography.bodySmall
                     )
+                    if (installedBrowsers.any { it.packageName.startsWith("com.android.chrome") || it.packageName.startsWith("com.chrome.") }) {
+                        FilledTonalButton(
+                            onClick = {
+                                val chromeIntent = Intent(Intent.ACTION_APPLICATION_PREFERENCES).apply {
+                                    addCategory(Intent.CATEGORY_DEFAULT)
+                                    addCategory(Intent.CATEGORY_APP_BROWSER)
+                                    addCategory(Intent.CATEGORY_PREFERENCE)
+                                    setPackage("com.android.chrome")
+                                }
+                                runCatching { context.startActivity(chromeIntent) }
+                                    .onFailure {
+                                        onShowMessage("Open Chrome ⋮ → Settings → Autofill services → \"Autofill using another service\".")
+                                    }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("autofill_dialog_chrome_settings_button")
+                        ) {
+                            Text("Open Chrome Autofill Settings")
+                        }
+                    }
                     if (untrustedInstalledBrowsers.isNotEmpty()) {
                         Button(
                             onClick = approveAllInstalled,

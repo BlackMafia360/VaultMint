@@ -45,8 +45,12 @@ data class ParsedAutofillFields(
     val passwordId: AutofillId? = null,
     val otpId: AutofillId? = null,
     val webDomain: String? = null,
-    val packageName: String? = null
-)
+    val packageName: String? = null,
+    val passwordIds: List<AutofillId> = listOfNotNull(passwordId)
+) {
+    fun effectivePasswordIds(): List<AutofillId> =
+        passwordIds.ifEmpty { listOfNotNull(passwordId) }
+}
 
 internal data class UnlockedFillPlan(
     val matchedAccounts: List<DecryptedVaultItem>,
@@ -153,8 +157,10 @@ object AssistStructureParser {
                     htmlType == "email" ||
                         htmlAutocomplete.contains("username") ||
                         containsEmailToken(htmlAutocomplete) ||
-                        htmlName.contains("user") || containsEmailToken(htmlName) || htmlName == "login" ||
-                        htmlId.contains("user") || containsEmailToken(htmlId) || htmlId == "login" ||
+                        htmlName.contains("user") || containsEmailToken(htmlName) ||
+                        htmlName.contains("login") || htmlName.contains("identifier") ||
+                        htmlId.contains("user") || containsEmailToken(htmlId) ||
+                        htmlId.contains("login") || htmlId.contains("identifier") ||
                         htmlPlaceholder.contains("username") || containsEmailToken(htmlPlaceholder)
                     ))
             )
@@ -165,8 +171,8 @@ object AssistStructureParser {
     fun parse(structure: AssistStructure): ParsedAutofillFields {
         var usernameId: AutofillId? = null
         var usernameDomain: String? = null
-        var passwordId: AutofillId? = null
-        var passwordDomain: String? = null
+        val passwordIds = mutableListOf<AutofillId>()
+        val passwordDomains = mutableListOf<String?>()
         var otpId: AutofillId? = null
         var otpDomain: String? = null
         val packageName = structure.activityComponent?.packageName
@@ -192,9 +198,11 @@ object AssistStructureParser {
                         otpId = autofillId
                         otpDomain = scopedWebDomain
                     }
-                    cls.isPassword && passwordId == null -> {
-                        passwordId = autofillId
-                        passwordDomain = scopedWebDomain
+                    cls.isPassword -> {
+                        if (autofillId !in passwordIds) {
+                            passwordIds += autofillId
+                            passwordDomains += scopedWebDomain
+                        }
                     }
                     cls.isUsername && usernameId == null -> {
                         usernameId = autofillId
@@ -206,7 +214,8 @@ object AssistStructureParser {
 
         // Only accept a domain tied to the filled fields' own frame/node hierarchy;
         // if multiple fields report conflicting domains, fail safe to null.
-        val distinctFieldDomains = listOfNotNull(passwordDomain, usernameDomain, otpDomain)
+        val distinctFieldDomains = (passwordDomains + listOf(usernameDomain, otpDomain))
+            .filterNotNull()
             .map { it.trim().lowercase() }
             .filter { it.isNotBlank() }
             .distinct()
@@ -218,10 +227,11 @@ object AssistStructureParser {
 
         return ParsedAutofillFields(
             usernameId = usernameId,
-            passwordId = passwordId,
+            passwordId = passwordIds.firstOrNull(),
             otpId = otpId,
             webDomain = resolvedWebDomain,
-            packageName = packageName
+            packageName = packageName,
+            passwordIds = passwordIds.toList()
         )
     }
 
@@ -333,7 +343,9 @@ class VaultMintAutofillService : AutofillService() {
                 } else {
                     null
                 }
-                val autofillIds = listOfNotNull(fields.usernameId, fields.passwordId, fields.otpId).toTypedArray()
+                val autofillIds = (listOfNotNull(fields.usernameId, fields.otpId) + fields.effectivePasswordIds())
+                    .distinct()
+                    .toTypedArray()
                 val lockedResponseBuilder = FillResponse.Builder()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && inlinePres != null) {
                     @Suppress("DEPRECATION")
@@ -346,6 +358,9 @@ class VaultMintAutofillService : AutofillService() {
                 } else {
                     lockedResponseBuilder.setAuthentication(autofillIds, pendingIntent.intentSender, presentation)
                 }
+                // Still register SaveInfo while locked so creating/submitting a new login on Chrome/apps
+                // triggers Android's Save prompt and delegates to AutofillSaveActivity for unlock + save.
+                attachSaveInfoIfApplicable(lockedResponseBuilder, fields)
                 callback.onSuccess(lockedResponseBuilder.build())
                 return@launch
             }
@@ -502,15 +517,15 @@ class VaultMintAutofillService : AutofillService() {
     }
 
     override fun onSaveRequest(request: SaveRequest, callback: SaveCallback) {
-        val structure = request.fillContexts.lastOrNull()?.structure
+        val contexts = request.fillContexts
+        val lastStructure = contexts.lastOrNull()?.structure
         val app = application as? VaultMintApplication
-        if (structure == null || app == null) {
+        if (contexts.isEmpty() || lastStructure == null || app == null) {
             callback.onSuccess()
             return
         }
 
-        val fields = AssistStructureParser.parse(structure)
-        val submission = AutofillSavePlanner.extractSubmission(structure, fields)
+        val submission = AutofillSavePlanner.extractSubmissionFromContexts(contexts)
         if (submission.password.isBlank()) {
             callback.onSuccess()
             return
@@ -524,15 +539,15 @@ class VaultMintAutofillService : AutofillService() {
             }
 
             val userTrustedBrowsers = app.container.preferencesStore.getTrustedBrowserCerts()
-            val domainTrusted = !fields.webDomain.isNullOrBlank() &&
+            val domainTrusted = !submission.webDomain.isNullOrBlank() &&
                 BrowserTrustAllowlist.isTrustedBrowser(
                     context = this@VaultMintAutofillService,
-                    packageName = fields.packageName,
+                    packageName = submission.packageName,
                     userTrustedBindings = userTrustedBrowsers
                 )
             val callingCertSha256 = BrowserTrustAllowlist.getPackageSigningCertSha256(
                 this@VaultMintAutofillService,
-                fields.packageName
+                submission.packageName
             )
 
             if (!app.container.sessionManager.isUnlocked()) {
@@ -544,14 +559,20 @@ class VaultMintAutofillService : AutofillService() {
                     putExtra(AutofillSaveActivity.EXTRA_PACKAGE, submission.packageName.orEmpty())
                     putExtra(AutofillSaveActivity.EXTRA_CERT_SHA256, callingCertSha256.orEmpty())
                 }
-                val flags = PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_MUTABLE
-                val pendingIntent = PendingIntent.getActivity(
-                    this@VaultMintAutofillService,
-                    REQUEST_CODE_SAVE_CONFIRM,
-                    saveIntent,
-                    flags
-                )
-                callback.onSuccess(pendingIntent.intentSender)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val flags = PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_MUTABLE
+                    val pendingIntent = PendingIntent.getActivity(
+                        this@VaultMintAutofillService,
+                        REQUEST_CODE_SAVE_CONFIRM,
+                        saveIntent,
+                        flags
+                    )
+                    callback.onSuccess(pendingIntent.intentSender)
+                } else {
+                    saveIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { startActivity(saveIntent) }
+                    callback.onSuccess()
+                }
                 return@launch
             }
 
@@ -621,12 +642,8 @@ class VaultMintAutofillService : AutofillService() {
         responseBuilder: FillResponse.Builder,
         fields: ParsedAutofillFields
     ): Boolean {
-        val passwordId = fields.passwordId ?: return false
-        val saveBuilder = SaveInfo.Builder(SaveInfo.SAVE_DATA_TYPE_PASSWORD, arrayOf(passwordId))
-        fields.usernameId?.let { userId ->
-            saveBuilder.setOptionalIds(arrayOf(userId))
-        }
-        responseBuilder.setSaveInfo(saveBuilder.build())
+        val saveInfo = buildSaveInfo(fields) ?: return false
+        responseBuilder.setSaveInfo(saveInfo)
         return true
     }
 
@@ -816,6 +833,47 @@ class VaultMintAutofillService : AutofillService() {
         internal const val REQUEST_CODE_PICKER_OTP = 1003
         internal const val REQUEST_CODE_INLINE_ATTRIBUTION = 1004
         internal const val REQUEST_CODE_SAVE_CONFIRM = 1005
+
+        internal fun buildSaveInfo(
+            fields: ParsedAutofillFields,
+            sdkInt: Int = Build.VERSION.SDK_INT
+        ): SaveInfo? {
+            val passwordIds = fields.effectivePasswordIds()
+            if (passwordIds.isNotEmpty()) {
+                val primaryPasswordId = passwordIds.first()
+                val saveType = if (fields.usernameId != null) {
+                    SaveInfo.SAVE_DATA_TYPE_PASSWORD or SaveInfo.SAVE_DATA_TYPE_USERNAME
+                } else {
+                    SaveInfo.SAVE_DATA_TYPE_PASSWORD
+                }
+                val saveBuilder = SaveInfo.Builder(saveType, arrayOf(primaryPasswordId))
+                val optionalIds = (listOfNotNull(fields.usernameId) + passwordIds.drop(1))
+                    .distinct()
+                    .toTypedArray()
+                if (optionalIds.isNotEmpty()) {
+                    saveBuilder.setOptionalIds(optionalIds)
+                }
+                if (sdkInt >= Build.VERSION_CODES.P) {
+                    // Crucial for browsers/WebViews where virtual HTML nodes disappear on submit without commit()
+                    saveBuilder.setFlags(SaveInfo.FLAG_SAVE_ON_ALL_VIEWS_INVISIBLE)
+                }
+                return saveBuilder.build()
+            }
+
+            // Step-1 of a 2-step login/signup (email/username only): keep context alive until Step-2 password
+            val usernameId = fields.usernameId ?: return null
+            if (sdkInt >= Build.VERSION_CODES.Q) {
+                val delayedBuilder = SaveInfo.Builder(
+                    SaveInfo.SAVE_DATA_TYPE_GENERIC,
+                    arrayOf(usernameId)
+                )
+                delayedBuilder.setFlags(
+                    SaveInfo.FLAG_DELAY_SAVE or SaveInfo.FLAG_SAVE_ON_ALL_VIEWS_INVISIBLE
+                )
+                return delayedBuilder.build()
+            }
+            return null
+        }
 
         internal fun computeUnlockedFillPlan(
             allItems: List<DecryptedVaultItem>,

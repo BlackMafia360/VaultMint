@@ -104,7 +104,6 @@ internal fun PasswordHistoryDetailCard(
     onCopy: (fieldKey: String, label: String, value: String) -> Unit,
     onRestorePassword: (String) -> Unit
 ) {
-    if (history.isEmpty()) return
     var expanded by remember { mutableStateOf(false) }
     val dateFmt = remember { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT) }
 
@@ -119,6 +118,7 @@ internal fun PasswordHistoryDetailCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
+                modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -133,26 +133,32 @@ internal fun PasswordHistoryDetailCard(
                         style = MaterialTheme.typography.titleSmall
                     )
                     Text(
-                        text = "Previous passwords kept automatically (up to 10)",
+                        text = if (history.isEmpty()) {
+                            "No previous passwords yet — saved automatically whenever you update this password"
+                        } else {
+                            "Previous passwords kept automatically (up to 10)"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
-            IconButton(
-                onClick = { expanded = !expanded },
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("toggle_password_history_button")
-            ) {
-                Icon(
-                    imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                    contentDescription = if (expanded) "Collapse history" else "Expand history"
-                )
+            if (history.isNotEmpty()) {
+                IconButton(
+                    onClick = { expanded = !expanded },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("toggle_password_history_button")
+                ) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = if (expanded) "Collapse history" else "Expand history"
+                    )
+                }
             }
         }
 
-        if (expanded) {
+        if (expanded && history.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
             history.forEachIndexed { idx, entry ->
                 if (idx > 0) HorizontalDivider(Modifier.padding(vertical = 8.dp))

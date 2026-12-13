@@ -94,7 +94,7 @@ fun VaultItemDetailScreen(
     getRemainingLockoutMillis: suspend () -> Long = { 0L },
     onToggleFavorite: (String, Boolean) -> Unit,
     onToggleRecoveryCodeUsed: (String, Int) -> Unit,
-    onRestoreHistoricalPassword: (String, String) -> Unit = { _, _ -> },
+    onRestoreHistoricalPassword: (String, String, () -> Unit) -> Unit = { _, _, onDone -> onDone() },
     onShowMessage: (String) -> Unit = {},
     onCopySecret: (String, String) -> Unit,
     onEdit: (String) -> Unit,
@@ -404,10 +404,10 @@ fun VaultItemDetailScreen(
                             onCopy = { key, lbl, valStr -> requestCopy(key, true, lbl, valStr) },
                             onRestorePassword = { historicalPw ->
                                 val performRestore: () -> Unit = {
-                                    onRestoreHistoricalPassword(loaded.id, historicalPw)
-                                    scope.launch {
-                                        kotlinx.coroutines.delay(150)
-                                        item = loadItem(itemId)
+                                    onRestoreHistoricalPassword(loaded.id, historicalPw) {
+                                        scope.launch {
+                                            item = loadItem(itemId)
+                                        }
                                     }
                                 }
                                 if (requireReauthOnReveal) {

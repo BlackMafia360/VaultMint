@@ -457,4 +457,53 @@ class PremiumUnitFeaturesTest {
         }
         assertFalse(BrowserTrustAllowlist.isValidSha256Hex("REPLACE_WITH_REAL_EDGE_SHA256_CERT_HASH"))
     }
+
+    @Test
+    fun `selectSubmittedPassword prefers matching confirm password and latest password on change forms`() {
+        // Empty / blank
+        assertEquals("", AutofillSavePlanner.selectSubmittedPassword(emptyList()))
+        assertEquals("", AutofillSavePlanner.selectSubmittedPassword(listOf("", "")))
+        // Single password
+        assertEquals("OnlyPass!1", AutofillSavePlanner.selectSubmittedPassword(listOf("OnlyPass!1")))
+        // Sign-up form: password + confirm password match -> picks confirmed password
+        assertEquals(
+            "SignUpPass!2",
+            AutofillSavePlanner.selectSubmittedPassword(listOf("SignUpPass!2", "SignUpPass!2"))
+        )
+        // Change password form: [current, new, confirm] -> picks repeated new/confirm password
+        assertEquals(
+            "NewRotated!3",
+            AutofillSavePlanner.selectSubmittedPassword(listOf("OldPass!0", "NewRotated!3", "NewRotated!3"))
+        )
+        // 2-field current + new password form without confirm -> picks latest non-blank password
+        assertEquals(
+            "BrandNew!4",
+            AutofillSavePlanner.selectSubmittedPassword(listOf("OldPass!0", "BrandNew!4"))
+        )
+    }
+
+    @Test
+    fun `assist structure parser classifies html login and identifier inputs as username`() {
+        val loginInput = com.example.features.autofill.AssistStructureParser.classifyNode(
+            hints = emptyList(),
+            inputType = 0,
+            idEntry = "",
+            hintText = "",
+            htmlTag = "input",
+            htmlAttributes = listOf("type" to "text", "name" to "login")
+        )
+        assertTrue(loginInput.isUsername)
+        assertFalse(loginInput.isPassword)
+
+        val identifierInput = com.example.features.autofill.AssistStructureParser.classifyNode(
+            hints = emptyList(),
+            inputType = 0,
+            idEntry = "",
+            hintText = "",
+            htmlTag = "input",
+            htmlAttributes = listOf("type" to "text", "id" to "identifier")
+        )
+        assertTrue(identifierInput.isUsername)
+        assertFalse(identifierInput.isOtp)
+    }
 }

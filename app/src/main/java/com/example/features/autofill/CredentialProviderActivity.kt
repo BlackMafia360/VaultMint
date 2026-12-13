@@ -16,8 +16,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Key
@@ -112,10 +116,12 @@ class CredentialProviderActivity : FragmentActivity() {
                             }
                             action == VaultMintCredentialProviderService.ACTION_UNLOCK_GET_CREDENTIALS && beginGetRequest != null -> {
                                 val all = app.container.vaultRepository.getAllDecryptedItems()
+                                val linkedBindings = app.container.preferencesStore.getLinkedAppBindings()
                                 val response = VaultMintCredentialProviderService.buildBeginGetResponse(
                                     context = this,
                                     request = beginGetRequest,
-                                    allItems = all
+                                    allItems = all,
+                                    linkedAppBindings = linkedBindings
                                 )
                                 val result = Intent()
                                 PendingIntentHandler.setBeginGetCredentialResponse(result, response)
@@ -292,7 +298,7 @@ class CredentialProviderActivity : FragmentActivity() {
         app: VaultMintApplication,
         onUnlocked: () -> Unit
     ) {
-        val scope = kotlinx.coroutines.MainScope()
+        val scope = lifecycleScope
         scope.launch {
             if (app.container.vaultRepository.requiresPostRebootMasterPassword()) {
                 Toast.makeText(
@@ -330,7 +336,7 @@ class CredentialProviderActivity : FragmentActivity() {
 
     companion object {
         // Verified official browser allowlist for CallingAppInfo.getOrigin(...)
-        private const val PRIVILEGED_BROWSERS_JSON = """{"apps":[
+        internal const val PRIVILEGED_BROWSERS_JSON = """{"apps":[
             {"type":"android","info":{"package_name":"com.android.chrome","signatures":[{"build":"release","cert_fingerprint_sha256":"F0:FD:6C:5B:41:0F:25:CB:25:C3:B5:33:46:C8:97:2F:AE:30:F8:EE:74:11:DF:91:04:80:AD:6B:2D:60:DB:83"}]}},
             {"type":"android","info":{"package_name":"org.mozilla.firefox","signatures":[{"build":"release","cert_fingerprint_sha256":"A7:8B:62:A5:16:5B:44:94:B2:FE:AD:9E:76:A2:80:D2:2D:93:7F:EE:62:51:AE:CE:59:94:46:B2:EA:31:9B:04"}]}},
             {"type":"android","info":{"package_name":"com.brave.browser","signatures":[{"build":"release","cert_fingerprint_sha256":"9C:2D:B7:05:13:51:5F:DB:FB:BC:58:5B:3E:DF:3D:71:23:D4:DC:67:C9:4F:FD:30:63:61:C1:D7:9B:BF:18:AC"}]}}
@@ -371,6 +377,8 @@ private fun CredentialProviderPromptScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -424,6 +432,12 @@ private fun CredentialProviderPromptScreen(
                     Button(
                         onClick = {
                             scope.launch {
+                                val lockoutMs = app.container.vaultRepository.getRemainingUnlockLockoutMillis()
+                                if (lockoutMs > 0L) {
+                                    val secs = ((lockoutMs + 999L) / 1000L).coerceAtLeast(1L)
+                                    error = "Too many failed attempts. Wait ${secs}s."
+                                    return@launch
+                                }
                                 val chars = secretInput.toCharArray()
                                 secretInput = ""
                                 val ok = if (useQuickPin) {
@@ -434,7 +448,15 @@ private fun CredentialProviderPromptScreen(
                                 if (ok) {
                                     unlocked = true
                                 } else {
-                                    error = "Authentication failed. Check credentials."
+                                    val nextLockoutMs = app.container.vaultRepository.getRemainingUnlockLockoutMillis()
+                                    error = if (nextLockoutMs > 0L) {
+                                        val secs = ((nextLockoutMs + 999L) / 1000L).coerceAtLeast(1L)
+                                        "Incorrect credentials. Wait ${secs}s."
+                                    } else if (useQuickPin) {
+                                        "Incorrect Quick PIN (or Master Password required after reboot)."
+                                    } else {
+                                        "Incorrect Master Password."
+                                    }
                                 }
                             }
                         },

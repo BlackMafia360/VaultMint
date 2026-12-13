@@ -1,6 +1,7 @@
 package com.example.features.autofill
 
 import android.app.assist.AssistStructure
+import android.service.autofill.FillContext
 import android.view.autofill.AutofillId
 import com.example.data.models.DecryptedVaultItem
 import com.example.data.models.VaultSecretPayload
@@ -30,12 +31,50 @@ sealed interface AutofillSaveDecision {
 
 object AutofillSavePlanner {
 
+    fun extractSubmissionFromContexts(contexts: List<FillContext>): ExtractedSaveSubmission {
+        var resolvedUsername = ""
+        var resolvedPassword = ""
+        var resolvedDomain: String? = null
+        var resolvedPackage: String? = null
+
+        for (ctx in contexts.asReversed()) {
+            val structure = ctx.structure ?: continue
+            val parsed = AssistStructureParser.parse(structure)
+            val sub = extractSubmission(structure, parsed)
+            if (resolvedPassword.isEmpty() && sub.password.isNotEmpty()) {
+                resolvedPassword = sub.password
+            }
+            if (resolvedUsername.isEmpty() && sub.username.isNotBlank()) {
+                resolvedUsername = sub.username
+            }
+            if (resolvedDomain.isNullOrBlank() && !sub.webDomain.isNullOrBlank()) {
+                resolvedDomain = sub.webDomain
+            }
+            if (resolvedPackage.isNullOrBlank() && !sub.packageName.isNullOrBlank()) {
+                resolvedPackage = sub.packageName
+            }
+            if (resolvedPassword.isNotEmpty() && resolvedUsername.isNotBlank() &&
+                !resolvedDomain.isNullOrBlank() && !resolvedPackage.isNullOrBlank()
+            ) {
+                break
+            }
+        }
+
+        return ExtractedSaveSubmission(
+            username = resolvedUsername.trim(),
+            password = resolvedPassword,
+            webDomain = resolvedDomain,
+            packageName = resolvedPackage
+        )
+    }
+
     fun extractSubmission(
         structure: AssistStructure,
         fields: ParsedAutofillFields
     ): ExtractedSaveSubmission {
         var usernameText = ""
-        var passwordText = ""
+        val passwordValuesById = LinkedHashMap<AutofillId, String>()
+        val targetPasswordIds = fields.effectivePasswordIds().toSet()
 
         fun findValues(node: AssistStructure.ViewNode) {
             val id = node.autofillId
@@ -44,9 +83,15 @@ object AutofillSavePlanner {
             }.orEmpty().ifBlank { node.text?.toString().orEmpty() }
 
             if (id != null && valueText.isNotEmpty()) {
-                when (id) {
-                    fields.passwordId -> if (passwordText.isEmpty()) passwordText = valueText
-                    fields.usernameId -> if (usernameText.isEmpty()) usernameText = valueText
+                when {
+                    id in targetPasswordIds -> {
+                        if (!passwordValuesById.containsKey(id)) {
+                            passwordValuesById[id] = valueText
+                        }
+                    }
+                    id == fields.usernameId -> {
+                        if (usernameText.isEmpty()) usernameText = valueText
+                    }
                 }
             }
             for (i in 0 until node.childCount) {
@@ -58,12 +103,26 @@ object AutofillSavePlanner {
             findValues(structure.getWindowNodeAt(i).rootViewNode)
         }
 
+        val orderedPasswords = fields.effectivePasswordIds().mapNotNull { passwordValuesById[it] }
+        val passwordText = selectSubmittedPassword(orderedPasswords)
+
         return ExtractedSaveSubmission(
             username = usernameText.trim(),
             password = passwordText,
             webDomain = fields.webDomain,
             packageName = fields.packageName
         )
+    }
+
+    internal fun selectSubmittedPassword(orderedValues: List<String>): String {
+        val nonBlank = orderedValues.filter { it.isNotEmpty() }
+        if (nonBlank.isEmpty()) return ""
+        if (nonBlank.size == 1) return nonBlank.first()
+        // If two fields match (e.g. "new password" + "confirm password"), prefer the confirmed value;
+        // otherwise on a 2-field current+new form, prefer the latest non-blank password.
+        val confirmedMatch = nonBlank.groupingBy { it }.eachCount()
+            .entries.firstOrNull { it.value >= 2 }?.key
+        return confirmedMatch ?: nonBlank.last()
     }
 
     fun planSaveDecision(

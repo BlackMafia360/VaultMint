@@ -457,4 +457,181 @@ class PremiumRobolectricFeaturesTest {
         composeTestRule.onNodeWithText("WeakAccount").assertExists()
         composeTestRule.onNodeWithText("WEAK").assertExists()
     }
+
+    @Test
+    fun `autofill buildSaveInfo builds SaveInfo for single confirm and delayed two-step flows`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val userId = android.widget.EditText(context).autofillId!!
+        val passId1 = android.widget.EditText(context).autofillId!!
+        val passId2 = android.widget.EditText(context).autofillId!!
+
+        // Sign-up / confirm-password form
+        val signupFields = com.example.features.autofill.ParsedAutofillFields(
+            usernameId = userId,
+            passwordId = passId1,
+            passwordIds = listOf(passId1, passId2),
+            webDomain = "cutly.example",
+            packageName = "com.android.chrome"
+        )
+        val signupSaveInfo = com.example.features.autofill.VaultMintAutofillService.buildSaveInfo(
+            fields = signupFields,
+            sdkInt = android.os.Build.VERSION_CODES.TIRAMISU
+        )
+        assertNotNull(signupSaveInfo)
+
+        // Password-only form
+        val pwOnlySaveInfo = com.example.features.autofill.VaultMintAutofillService.buildSaveInfo(
+            fields = com.example.features.autofill.ParsedAutofillFields(
+                passwordId = passId1,
+                passwordIds = listOf(passId1)
+            ),
+            sdkInt = android.os.Build.VERSION_CODES.P
+        )
+        assertNotNull(pwOnlySaveInfo)
+
+        // Two-step login Step-1 (username only): delayed SaveInfo on API 29+, null on API 28
+        val step1Fields = com.example.features.autofill.ParsedAutofillFields(
+            usernameId = userId,
+            webDomain = "accounts.example.test",
+            packageName = "com.android.chrome"
+        )
+        assertNotNull(
+            com.example.features.autofill.VaultMintAutofillService.buildSaveInfo(
+                fields = step1Fields,
+                sdkInt = android.os.Build.VERSION_CODES.Q
+            )
+        )
+        org.junit.Assert.assertNull(
+            com.example.features.autofill.VaultMintAutofillService.buildSaveInfo(
+                fields = step1Fields,
+                sdkInt = android.os.Build.VERSION_CODES.P
+            )
+        )
+    }
+
+    @Test
+    fun `credential provider service matches passkey by rpId and isolates unrelated native packages`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val githubPasskey = DecryptedVaultItem(
+            id = "pk-gh",
+            category = VaultCategory.PASSKEY,
+            title = "GitHub Passkey",
+            subtitle = "octocat",
+            isFavorite = false,
+            createdAt = 1L,
+            updatedAt = 1L,
+            payload = VaultSecretPayload.PasskeyCredential(
+                relyingPartyId = "github.com",
+                relyingPartyName = "GitHub",
+                userName = "octocat",
+                userHandleBase64 = "dXNlcg",
+                credentialIdBase64 = "Y3JlZA",
+                privateKeyPkcs8Base64 = "cHJpdg",
+                publicKeySpkiBase64 = "cHVi",
+                signCount = 1L
+            )
+        )
+        val unrelatedPasskey = DecryptedVaultItem(
+            id = "pk-other",
+            category = VaultCategory.PASSKEY,
+            title = "Other Passkey",
+            subtitle = "alice",
+            isFavorite = false,
+            createdAt = 1L,
+            updatedAt = 1L,
+            payload = VaultSecretPayload.PasskeyCredential(
+                relyingPartyId = "other.example",
+                relyingPartyName = "Other",
+                userName = "alice",
+                userHandleBase64 = "dXNlcg",
+                credentialIdBase64 = "Y3JlZDI",
+                privateKeyPkcs8Base64 = "cHJpdg",
+                publicKeySpkiBase64 = "cHVi",
+                signCount = 1L
+            )
+        )
+        val savedPw = DecryptedVaultItem(
+            id = "pw-gh",
+            category = VaultCategory.PASSWORD,
+            title = "GitHub",
+            subtitle = "octocat",
+            isFavorite = false,
+            createdAt = 1L,
+            updatedAt = 1L,
+            payload = VaultSecretPayload.PasswordAccount(
+                serviceName = "GitHub",
+                username = "octocat",
+                password = "Secret!1",
+                websiteUrl = "https://github.com"
+            )
+        )
+
+        val passkeyOption = androidx.credentials.provider.BeginGetPublicKeyCredentialOption(
+            android.os.Bundle(),
+            "opt-pk",
+            """{"rpId":"github.com","challenge":"Y2hhbGxlbmdl"}"""
+        )
+        val passwordOption = androidx.credentials.provider.BeginGetPasswordOption(
+            emptySet(),
+            android.os.Bundle(),
+            "opt-pw"
+        )
+        val fakeAppInfo = androidx.credentials.provider.CallingAppInfo(
+            "com.unknown.app",
+            android.content.pm.SigningInfo(),
+            null
+        )
+        val request = androidx.credentials.provider.BeginGetCredentialRequest(
+            listOf(passkeyOption, passwordOption),
+            fakeAppInfo
+        )
+
+        val response = com.example.features.autofill.VaultMintCredentialProviderService.buildBeginGetResponse(
+            context = context,
+            request = request,
+            allItems = listOf(githubPasskey, unrelatedPasskey, savedPw),
+            linkedAppBindings = emptyMap()
+        )
+        // Only the matching github.com passkey entry should be returned; unrelated passkey & unlinked pw omitted
+        assertEquals(1, response.credentialEntries.size)
+        val entry = response.credentialEntries.single() as androidx.credentials.provider.PublicKeyCredentialEntry
+        assertEquals("octocat", entry.username.toString())
+    }
+
+    @Test
+    fun `password history card stays visible when empty and restores entry when populated`() {
+        var restoredPw: String? = null
+        val entries = listOf(
+            com.example.data.models.PasswordHistoryEntry(
+                password = "OlderSecret!99",
+                changedAtMillis = 1_700_000_000_000L
+            )
+        )
+
+        val currentHistory = androidx.compose.runtime.mutableStateOf(emptyList<com.example.data.models.PasswordHistoryEntry>())
+
+        composeTestRule.setContent {
+            VaultMintTheme {
+                com.example.features.vault.PasswordHistoryDetailCard(
+                    history = currentHistory.value,
+                    revealedFields = emptyMap(),
+                    onToggleReveal = {},
+                    onCopy = { _, _, _ -> },
+                    onRestorePassword = { restoredPw = it }
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("password_history_card").assertExists()
+        composeTestRule.onNodeWithText("Password History (0)").assertExists()
+
+        composeTestRule.runOnUiThread { currentHistory.value = entries }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Password History (1)").assertExists()
+        composeTestRule.onNodeWithTag("toggle_password_history_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Restore").performClick()
+        assertEquals("OlderSecret!99", restoredPw)
+    }
 }

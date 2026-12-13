@@ -811,7 +811,11 @@ class VaultViewModel(
         }
     }
 
-    fun restoreHistoricalPassword(itemId: String, historicalPassword: String) {
+    fun restoreHistoricalPassword(
+        itemId: String,
+        historicalPassword: String,
+        onComplete: () -> Unit = {}
+    ) {
         recordActivity()
         viewModelScope.launch {
             runCatching {
@@ -825,6 +829,7 @@ class VaultViewModel(
             }.onSuccess {
                 _statusMessage.value = "Restored previous password and archived current password in history."
                 triggerAutoBackup()
+                onComplete()
             }.onFailure {
                 _statusMessage.value = it.localizedMessage ?: "Could not restore previous password."
             }

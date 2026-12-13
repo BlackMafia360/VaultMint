@@ -131,10 +131,12 @@ class VaultMintCredentialProviderService : CredentialProviderService() {
             }
 
             val allItems = app.container.vaultRepository.getAllDecryptedItems()
+            val linkedAppBindings = app.container.preferencesStore.getLinkedAppBindings()
             val response = buildBeginGetResponse(
                 context = this@VaultMintCredentialProviderService,
                 request = request,
-                allItems = allItems
+                allItems = allItems,
+                linkedAppBindings = linkedAppBindings
             )
             callback.onResult(response)
         }
@@ -179,7 +181,8 @@ class VaultMintCredentialProviderService : CredentialProviderService() {
         fun buildBeginGetResponse(
             context: android.content.Context,
             request: BeginGetCredentialRequest,
-            allItems: List<DecryptedVaultItem>
+            allItems: List<DecryptedVaultItem>,
+            linkedAppBindings: Map<String, Set<String>> = emptyMap()
         ): BeginGetCredentialResponse {
             val responseBuilder = BeginGetCredentialResponse.Builder()
             val passkeys = allItems.filter { it.category == VaultCategory.PASSKEY }
@@ -228,19 +231,25 @@ class VaultMintCredentialProviderService : CredentialProviderService() {
                     }
 
                     is BeginGetPasswordOption -> {
-                        val callingOriginHost = runCatching {
-                            val appInfo = request.callingAppInfo
-                            val pkg = appInfo?.packageName
-                            VaultMintAutofillService.extractHost(pkg.orEmpty())
-                        }.getOrDefault("")
-                        val matching = if (callingOriginHost.isBlank()) {
-                            passwords.take(8)
+                        val appInfo = request.callingAppInfo
+                        val callingOriginHost = resolveCallingOriginHost(appInfo)
+                        val callingPkg = appInfo?.packageName
+                        val callingCertSha256 = BrowserTrustAllowlist.getPackageSigningCertSha256(context, callingPkg)
+                        val bindingKey = if (!callingPkg.isNullOrBlank() && !callingCertSha256.isNullOrBlank()) {
+                            BrowserTrustAllowlist.formatBindingKey(callingPkg, callingCertSha256)
                         } else {
-                            passwords.filter { item ->
-                                val pw = item.payload as? VaultSecretPayload.PasswordAccount ?: return@filter false
-                                val host = VaultMintAutofillService.extractHost(pw.websiteUrl)
-                                host.isNotBlank() && VaultMintAutofillService.isExactOrSubdomainMatch(callingOriginHost, host)
-                            }.ifEmpty { passwords.take(5) }
+                            null
+                        }
+                        val matching = passwords.filter { item ->
+                            val pw = item.payload as? VaultSecretPayload.PasswordAccount ?: return@filter false
+                            val host = VaultMintAutofillService.extractHost(pw.websiteUrl)
+                            val webMatch = callingOriginHost.contains('.') &&
+                                host.contains('.') &&
+                                VaultMintAutofillService.isExactOrSubdomainMatch(callingOriginHost, host)
+                            val nativeMatch = bindingKey != null && bindingKey in linkedAppBindings[item.id].orEmpty()
+                            webMatch || nativeMatch
+                        }.ifEmpty {
+                            if (callingOriginHost.isBlank() && callingPkg.isNullOrBlank()) passwords.take(5) else emptyList()
                         }
                         matching.forEach { item ->
                             val pw = item.payload as VaultSecretPayload.PasswordAccount
@@ -270,6 +279,14 @@ class VaultMintCredentialProviderService : CredentialProviderService() {
             }
 
             return responseBuilder.build()
+        }
+
+        internal fun resolveCallingOriginHost(appInfo: androidx.credentials.provider.CallingAppInfo?): String {
+            if (appInfo == null) return ""
+            val origin = runCatching {
+                appInfo.getOrigin(CredentialProviderActivity.PRIVILEGED_BROWSERS_JSON)
+            }.getOrNull().orEmpty()
+            return VaultMintAutofillService.extractHost(origin)
         }
     }
 }
