@@ -481,7 +481,9 @@ fun VaultLockScreen(
     isBusy: Boolean,
     errorMessage: String?,
     screenshotProtectionEnabled: Boolean = true,
+    quickPinEnabled: Boolean = false,
     onUnlockMasterPassword: (String) -> Unit,
+    onUnlockQuickPin: (String) -> Unit = {},
     onLoadBiometricCryptoObject: suspend () -> BiometricCryptoResult,
     onBiometricAuthenticated: (javax.crypto.Cipher) -> Unit
 ) {
@@ -490,12 +492,17 @@ fun VaultLockScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var password by remember { mutableStateOf("") }
+    var quickPin by remember { mutableStateOf("") }
+    var usePinMode by remember(quickPinEnabled, requiresPostRebootMasterPassword) {
+        mutableStateOf(quickPinEnabled && !requiresPostRebootMasterPassword)
+    }
     var showPassword by remember { mutableStateOf(false) }
     var bioStatusError by remember { mutableStateOf<String?>(null) }
 
     val canUseBioNow = biometricEnabled &&
         biometricCapability == BiometricCapability.AVAILABLE &&
         !requiresPostRebootMasterPassword
+    val canUsePinNow = quickPinEnabled && !requiresPostRebootMasterPassword
 
     fun triggerBiometric() {
         val activity = context as? FragmentActivity ?: return
@@ -568,7 +575,7 @@ fun VaultLockScreen(
                     textAlign = TextAlign.Center
                 )
 
-                if (biometricEnabled && requiresPostRebootMasterPassword) {
+                if ((biometricEnabled || quickPinEnabled) && requiresPostRebootMasterPassword) {
                     VaultCard(modifier = Modifier.fillMaxWidth()) {
                         Text(
                             text = stringResource(R.string.biometric_reboot_notice),
@@ -578,59 +585,137 @@ fun VaultLockScreen(
                     }
                 }
 
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text(stringResource(R.string.master_password_label)) },
-                    singleLine = true,
-                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        autoCorrectEnabled = false
-                    ),
-                    trailingIcon = {
-                        IconButton(onClick = { showPassword = !showPassword }) {
-                            Icon(
-                                imageVector = if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                contentDescription = stringResource(if (showPassword) R.string.action_hide else R.string.action_reveal)
-                            )
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("unlock_master_password_input")
-                )
-
-                (errorMessage ?: bioStatusError)?.let { msg ->
-                    Text(
-                        text = msg,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall
+                if (canUsePinNow && usePinMode) {
+                    OutlinedTextField(
+                        value = quickPin,
+                        onValueChange = { next ->
+                            if (next.length <= 8 && next.all { it.isDigit() }) {
+                                quickPin = next
+                            }
+                        },
+                        label = { Text("Quick PIN (4–8 digits)") },
+                        singleLine = true,
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.NumberPassword,
+                            autoCorrectEnabled = false
+                        ),
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    imageVector = if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = stringResource(if (showPassword) R.string.action_hide else R.string.action_reveal)
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("unlock_quick_pin_input")
                     )
-                }
 
-                Button(
-                    onClick = {
-                        val entered = password
-                        password = ""
-                        onUnlockMasterPassword(entered)
-                    },
-                    enabled = !isBusy && password.isNotEmpty(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag("unlock_vault_button")
-                ) {
-                    if (isBusy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary
+                    (errorMessage ?: bioStatusError)?.let { msg ->
+                        Text(
+                            text = msg,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
                         )
-                        Spacer(Modifier.width(10.dp))
-                        Text("Unlocking...")
-                    } else {
-                        Text(stringResource(R.string.unlock_action))
+                    }
+
+                    Button(
+                        onClick = {
+                            val entered = quickPin
+                            quickPin = ""
+                            onUnlockQuickPin(entered)
+                        },
+                        enabled = !isBusy && quickPin.length in 4..8,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("unlock_quick_pin_button")
+                    ) {
+                        if (isBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text("Unlocking...")
+                        } else {
+                            Text(stringResource(R.string.unlock_pin_action))
+                        }
+                    }
+
+                    TextButton(
+                        onClick = { usePinMode = false },
+                        modifier = Modifier.testTag("switch_to_master_password_button")
+                    ) {
+                        Text("Use Master Password instead")
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text(stringResource(R.string.master_password_label)) },
+                        singleLine = true,
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false
+                        ),
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    imageVector = if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = stringResource(if (showPassword) R.string.action_hide else R.string.action_reveal)
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("unlock_master_password_input")
+                    )
+
+                    (errorMessage ?: bioStatusError)?.let { msg ->
+                        Text(
+                            text = msg,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+
+                    Button(
+                        onClick = {
+                            val entered = password
+                            password = ""
+                            onUnlockMasterPassword(entered)
+                        },
+                        enabled = !isBusy && password.isNotEmpty(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("unlock_vault_button")
+                    ) {
+                        if (isBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text("Unlocking...")
+                        } else {
+                            Text(stringResource(R.string.unlock_action))
+                        }
+                    }
+
+                    if (canUsePinNow) {
+                        TextButton(
+                            onClick = { usePinMode = true },
+                            modifier = Modifier.testTag("switch_to_quick_pin_button")
+                        ) {
+                            Text("Use Quick PIN instead")
+                        }
                     }
                 }
 

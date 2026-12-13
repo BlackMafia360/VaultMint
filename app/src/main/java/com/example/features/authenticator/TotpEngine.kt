@@ -200,4 +200,30 @@ object OtpAuthUriParser {
             }
             .toMap()
     }
+
+    fun toUriString(account: VaultSecretPayload.AuthenticatorAccount): String {
+        val issuerClean = account.issuer.trim()
+        val accountClean = account.accountName.trim().ifBlank { issuerClean.ifBlank { "Account" } }
+        val label = if (issuerClean.isNotBlank() && !accountClean.equals(issuerClean, ignoreCase = true)) {
+            "${encodeUriComponent(issuerClean)}:${encodeUriComponent(accountClean)}"
+        } else {
+            encodeUriComponent(accountClean)
+        }
+        val secretClean = account.secretBase32.trim().replace(" ", "").replace("-", "").uppercase(Locale.US)
+        return buildString {
+            append("otpauth://totp/")
+            append(label)
+            append("?secret=").append(secretClean)
+            if (issuerClean.isNotBlank()) {
+                append("&issuer=").append(encodeUriComponent(issuerClean))
+            }
+            append("&algorithm=").append(account.algorithm.name)
+            append("&digits=").append(account.digits)
+            append("&period=").append(account.periodSeconds)
+        }
+    }
+
+    private fun encodeUriComponent(value: String): String {
+        return java.net.URLEncoder.encode(value, StandardCharsets.UTF_8.name()).replace("+", "%20")
+    }
 }

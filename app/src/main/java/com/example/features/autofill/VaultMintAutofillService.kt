@@ -5,18 +5,31 @@ import android.app.assist.AssistStructure
 import android.content.Intent
 import android.os.Build
 import android.os.CancellationSignal
+import android.os.Handler
+import android.os.Looper
 import android.service.autofill.AutofillService
 import android.service.autofill.Dataset
+import android.service.autofill.Field
 import android.service.autofill.FillCallback
 import android.service.autofill.FillRequest
 import android.service.autofill.FillResponse
+import android.service.autofill.InlinePresentation
+import android.service.autofill.Presentations
 import android.service.autofill.SaveCallback
+import android.service.autofill.SaveInfo
 import android.service.autofill.SaveRequest
 import android.text.InputType
 import android.view.autofill.AutofillId
 import android.view.autofill.AutofillValue
+import android.view.inputmethod.InlineSuggestionsRequest
 import android.widget.RemoteViews
+import android.widget.Toast
+import androidx.annotation.RequiresApi
+import androidx.autofill.inline.UiVersions
+import androidx.autofill.inline.v1.InlineSuggestionUi
+import com.example.MainActivity
 import com.example.VaultMintApplication
+import com.example.core.backup.AutoBackupTrigger
 import com.example.data.models.DecryptedVaultItem
 import com.example.data.models.VaultSecretPayload
 import com.example.features.authenticator.TotpEngine
@@ -25,6 +38,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlin.math.min
 
 data class ParsedAutofillFields(
     val usernameId: AutofillId? = null,
@@ -276,6 +290,13 @@ class VaultMintAutofillService : AutofillService() {
                 )
             val trustedWebDomain = if (domainTrusted) fields.webDomain else null
 
+            val inlineRequest = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                request.inlineSuggestionsRequest
+            } else {
+                null
+            }
+            var inlineIndex = 0
+
             // Always require authentication before exposing credentials:
             // If locked, return a FillResponse-level auth prompt pointing to AutofillAuthActivity.
             if (!app.container.sessionManager.isUnlocked()) {
@@ -293,18 +314,39 @@ class VaultMintAutofillService : AutofillService() {
                     flags
                 )
                 val promptLabel = if (fields.otpId != null && fields.passwordId == null) {
-                    "Unlock VaultMint to fill 2FA code"
+                    "Unlock VaultMint 2FA"
                 } else {
-                    "Unlock VaultMint to fill credentials"
+                    "Unlock VaultMint"
                 }
                 val presentation = RemoteViews(packageName, android.R.layout.simple_list_item_1).apply {
                     setTextViewText(android.R.id.text1, promptLabel)
                 }
+                val inlinePres = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && inlineRequest != null) {
+                    buildInlinePresentation(
+                        inlineRequest = inlineRequest,
+                        index = inlineIndex++,
+                        title = promptLabel,
+                        subtitle = fields.webDomain ?: fields.packageName,
+                        attributionIntent = pendingIntent,
+                        isPinned = true
+                    )
+                } else {
+                    null
+                }
                 val autofillIds = listOfNotNull(fields.usernameId, fields.passwordId, fields.otpId).toTypedArray()
-                val response = FillResponse.Builder()
-                    .setAuthentication(autofillIds, pendingIntent.intentSender, presentation)
-                    .build()
-                callback.onSuccess(response)
+                val lockedResponseBuilder = FillResponse.Builder()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && inlinePres != null) {
+                    @Suppress("DEPRECATION")
+                    lockedResponseBuilder.setAuthentication(
+                        autofillIds,
+                        pendingIntent.intentSender,
+                        presentation,
+                        inlinePres
+                    )
+                } else {
+                    lockedResponseBuilder.setAuthentication(autofillIds, pendingIntent.intentSender, presentation)
+                }
+                callback.onSuccess(lockedResponseBuilder.build())
                 return@launch
             }
 
@@ -320,9 +362,28 @@ class VaultMintAutofillService : AutofillService() {
             val responseBuilder = FillResponse.Builder()
             var datasetCount = 0
 
+            val attributionIntent = PendingIntent.getActivity(
+                this@VaultMintAutofillService,
+                REQUEST_CODE_INLINE_ATTRIBUTION,
+                Intent(this@VaultMintAutofillService, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+
             plan.matchedAccounts.forEach { item ->
                 val account = item.payload as? VaultSecretPayload.PasswordAccount ?: return@forEach
-                val dataset = buildPasswordDataset(item.title, account, fields)
+                val inlinePres = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && inlineRequest != null) {
+                    buildInlinePresentation(
+                        inlineRequest = inlineRequest,
+                        index = inlineIndex++,
+                        title = item.title,
+                        subtitle = account.username.ifBlank { account.email }.ifBlank { null },
+                        attributionIntent = attributionIntent,
+                        isPinned = false
+                    )
+                } else {
+                    null
+                }
+                val dataset = buildPasswordDataset(item.title, account, fields, inlinePres)
                 if (dataset != null) {
                     responseBuilder.addDataset(dataset)
                     datasetCount++
@@ -330,13 +391,34 @@ class VaultMintAutofillService : AutofillService() {
             }
 
             if (plan.passwordPickerTargetId != null) {
+                val pickerPending = PendingIntent.getActivity(
+                    this@VaultMintAutofillService,
+                    plan.passwordPickerRequestCode,
+                    buildAuthPickerIntent(
+                        fields = fields,
+                        domainTrusted = domainTrusted,
+                        callingCertSha256 = callingCertSha256,
+                        returnFillResponse = false
+                    ),
+                    PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_MUTABLE
+                )
+                val inlinePres = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && inlineRequest != null) {
+                    buildInlinePresentation(
+                        inlineRequest = inlineRequest,
+                        index = inlineIndex++,
+                        title = "VaultMint",
+                        subtitle = "Search passwords",
+                        attributionIntent = pickerPending,
+                        isPinned = true
+                    )
+                } else {
+                    null
+                }
                 val pickerDataset = buildAuthenticatedPickerDataset(
                     label = "Search VaultMint...",
-                    fields = fields,
-                    domainTrusted = domainTrusted,
-                    callingCertSha256 = callingCertSha256,
                     targetId = plan.passwordPickerTargetId,
-                    requestCode = plan.passwordPickerRequestCode
+                    pendingIntent = pickerPending,
+                    inlinePresentation = inlinePres
                 )
                 responseBuilder.addDataset(pickerDataset)
                 datasetCount++
@@ -345,7 +427,30 @@ class VaultMintAutofillService : AutofillService() {
             fields.otpId?.let { otpAutofillId ->
                 plan.matchedAuthenticators.forEach { item ->
                     val auth = item.payload as? VaultSecretPayload.AuthenticatorAccount ?: return@forEach
-                    val dataset = buildOtpDataset(item.title, auth, otpAutofillId)
+                    val codeResult = runCatching {
+                        TotpEngine.generateCode(
+                            secretBase32 = auth.secretBase32,
+                            periodSeconds = auth.periodSeconds,
+                            digits = auth.digits,
+                            algorithm = auth.algorithm
+                        )
+                    }.getOrNull()
+                    val inlinePres = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                        inlineRequest != null &&
+                        codeResult != null
+                    ) {
+                        buildInlinePresentation(
+                            inlineRequest = inlineRequest,
+                            index = inlineIndex++,
+                            title = codeResult.code,
+                            subtitle = auth.issuer.ifBlank { item.title },
+                            attributionIntent = attributionIntent,
+                            isPinned = false
+                        )
+                    } else {
+                        null
+                    }
+                    val dataset = buildOtpDataset(item.title, auth, otpAutofillId, inlinePres)
                     if (dataset != null) {
                         responseBuilder.addDataset(dataset)
                         datasetCount++
@@ -353,20 +458,42 @@ class VaultMintAutofillService : AutofillService() {
                 }
 
                 if (plan.includeOtpPicker) {
+                    val otpPickerPending = PendingIntent.getActivity(
+                        this@VaultMintAutofillService,
+                        plan.otpPickerRequestCode,
+                        buildAuthPickerIntent(
+                            fields = fields,
+                            domainTrusted = domainTrusted,
+                            callingCertSha256 = callingCertSha256,
+                            returnFillResponse = false
+                        ),
+                        PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_MUTABLE
+                    )
+                    val inlinePres = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && inlineRequest != null) {
+                        buildInlinePresentation(
+                            inlineRequest = inlineRequest,
+                            index = inlineIndex++,
+                            title = "VaultMint 2FA",
+                            subtitle = "Pick code",
+                            attributionIntent = otpPickerPending,
+                            isPinned = true
+                        )
+                    } else {
+                        null
+                    }
                     val pickerDataset = buildAuthenticatedPickerDataset(
                         label = "Search VaultMint 2FA codes...",
-                        fields = fields,
-                        domainTrusted = domainTrusted,
-                        callingCertSha256 = callingCertSha256,
                         targetId = otpAutofillId,
-                        requestCode = plan.otpPickerRequestCode
+                        pendingIntent = otpPickerPending,
+                        inlinePresentation = inlinePres
                     )
                     responseBuilder.addDataset(pickerDataset)
                     datasetCount++
                 }
             }
 
-            if (datasetCount == 0) {
+            val hasSaveInfo = attachSaveInfoIfApplicable(responseBuilder, fields)
+            if (datasetCount == 0 && !hasSaveInfo) {
                 callback.onSuccess(null)
             } else {
                 callback.onSuccess(responseBuilder.build())
@@ -375,7 +502,156 @@ class VaultMintAutofillService : AutofillService() {
     }
 
     override fun onSaveRequest(request: SaveRequest, callback: SaveCallback) {
-        callback.onSuccess()
+        val structure = request.fillContexts.lastOrNull()?.structure
+        val app = application as? VaultMintApplication
+        if (structure == null || app == null) {
+            callback.onSuccess()
+            return
+        }
+
+        val fields = AssistStructureParser.parse(structure)
+        val submission = AutofillSavePlanner.extractSubmission(structure, fields)
+        if (submission.password.isBlank()) {
+            callback.onSuccess()
+            return
+        }
+
+        serviceScope.launch {
+            val isInitialized = app.container.vaultRepository.isVaultInitialized()
+            if (!isInitialized) {
+                callback.onSuccess()
+                return@launch
+            }
+
+            val userTrustedBrowsers = app.container.preferencesStore.getTrustedBrowserCerts()
+            val domainTrusted = !fields.webDomain.isNullOrBlank() &&
+                BrowserTrustAllowlist.isTrustedBrowser(
+                    context = this@VaultMintAutofillService,
+                    packageName = fields.packageName,
+                    userTrustedBindings = userTrustedBrowsers
+                )
+            val callingCertSha256 = BrowserTrustAllowlist.getPackageSigningCertSha256(
+                this@VaultMintAutofillService,
+                fields.packageName
+            )
+
+            if (!app.container.sessionManager.isUnlocked()) {
+                val saveIntent = Intent(this@VaultMintAutofillService, AutofillSaveActivity::class.java).apply {
+                    putExtra(AutofillSaveActivity.EXTRA_USERNAME, submission.username)
+                    putExtra(AutofillSaveActivity.EXTRA_PASSWORD, submission.password)
+                    putExtra(AutofillSaveActivity.EXTRA_DOMAIN, submission.webDomain.orEmpty())
+                    putExtra(AutofillSaveActivity.EXTRA_DOMAIN_TRUSTED, domainTrusted)
+                    putExtra(AutofillSaveActivity.EXTRA_PACKAGE, submission.packageName.orEmpty())
+                    putExtra(AutofillSaveActivity.EXTRA_CERT_SHA256, callingCertSha256.orEmpty())
+                }
+                val flags = PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_MUTABLE
+                val pendingIntent = PendingIntent.getActivity(
+                    this@VaultMintAutofillService,
+                    REQUEST_CODE_SAVE_CONFIRM,
+                    saveIntent,
+                    flags
+                )
+                callback.onSuccess(pendingIntent.intentSender)
+                return@launch
+            }
+
+            val existingItems = app.container.vaultRepository.getAllDecryptedItems()
+            val linkedBindings = app.container.preferencesStore.getLinkedAppBindings()
+            val decision = AutofillSavePlanner.planSaveDecision(
+                existingItems = existingItems,
+                submission = submission,
+                domainTrusted = domainTrusted,
+                callingCertSha256 = callingCertSha256,
+                linkedAppBindings = linkedBindings
+            )
+
+            when (decision) {
+                is AutofillSaveDecision.CreateNew -> {
+                    val savedId = app.container.vaultRepository.saveItem(
+                        id = null,
+                        payload = decision.payload,
+                        isFavorite = false
+                    )
+                    if (decision.linkNativeApp &&
+                        !submission.packageName.isNullOrBlank() &&
+                        !callingCertSha256.isNullOrBlank()
+                    ) {
+                        app.container.preferencesStore.addLinkedAppBinding(
+                            itemId = savedId,
+                            packageName = submission.packageName,
+                            certSha256 = callingCertSha256
+                        )
+                    }
+                    AutoBackupTrigger.scheduleIfEnabled(app)
+                    postToast("Saved ${decision.payload.serviceName} to VaultMint")
+                }
+                is AutofillSaveDecision.UpdateExisting -> {
+                    app.container.vaultRepository.saveItem(
+                        id = decision.existingId,
+                        payload = decision.payload,
+                        isFavorite = decision.isFavorite
+                    )
+                    if (decision.linkNativeApp &&
+                        !submission.packageName.isNullOrBlank() &&
+                        !callingCertSha256.isNullOrBlank()
+                    ) {
+                        app.container.preferencesStore.addLinkedAppBinding(
+                            itemId = decision.existingId,
+                            packageName = submission.packageName,
+                            certSha256 = callingCertSha256
+                        )
+                    }
+                    AutoBackupTrigger.scheduleIfEnabled(app)
+                    postToast("Updated password for ${decision.payload.serviceName}")
+                }
+                AutofillSaveDecision.AlreadyUpToDate,
+                AutofillSaveDecision.IgnoreBlankPassword -> Unit
+            }
+            callback.onSuccess()
+        }
+    }
+
+    private fun postToast(message: String) {
+        Handler(Looper.getMainLooper()).post {
+            Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun attachSaveInfoIfApplicable(
+        responseBuilder: FillResponse.Builder,
+        fields: ParsedAutofillFields
+    ): Boolean {
+        val passwordId = fields.passwordId ?: return false
+        val saveBuilder = SaveInfo.Builder(SaveInfo.SAVE_DATA_TYPE_PASSWORD, arrayOf(passwordId))
+        fields.usernameId?.let { userId ->
+            saveBuilder.setOptionalIds(arrayOf(userId))
+        }
+        responseBuilder.setSaveInfo(saveBuilder.build())
+        return true
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun buildInlinePresentation(
+        inlineRequest: InlineSuggestionsRequest,
+        index: Int,
+        title: String,
+        subtitle: String?,
+        attributionIntent: PendingIntent,
+        isPinned: Boolean
+    ): InlinePresentation? {
+        if (index >= inlineRequest.maxSuggestionCount) return null
+        val specs = inlineRequest.inlinePresentationSpecs
+        if (specs.isEmpty()) return null
+        val spec = specs[min(index, specs.size - 1)]
+        val supported = UiVersions.getVersions(spec.style)
+        if (!supported.contains(UiVersions.INLINE_UI_VERSION_1)) return null
+
+        val contentBuilder = InlineSuggestionUi.newContentBuilder(attributionIntent)
+            .setTitle(title)
+        if (!subtitle.isNullOrBlank()) {
+            contentBuilder.setSubtitle(subtitle)
+        }
+        return InlinePresentation(contentBuilder.build().slice, spec, isPinned)
     }
 
     override fun onDestroy() {
@@ -403,24 +679,13 @@ class VaultMintAutofillService : AutofillService() {
 
     private fun buildAuthenticatedPickerDataset(
         label: String,
-        fields: ParsedAutofillFields,
-        domainTrusted: Boolean,
-        callingCertSha256: String?,
         targetId: AutofillId,
-        requestCode: Int
+        pendingIntent: PendingIntent,
+        inlinePresentation: InlinePresentation?
     ): Dataset {
         val presentation = RemoteViews(packageName, android.R.layout.simple_list_item_1).apply {
             setTextViewText(android.R.id.text1, label)
         }
-        val pickerIntent = buildAuthPickerIntent(
-            fields = fields,
-            domainTrusted = domainTrusted,
-            callingCertSha256 = callingCertSha256,
-            returnFillResponse = false
-        )
-        val flags = PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_MUTABLE
-        val pendingIntent = PendingIntent.getActivity(this, requestCode, pickerIntent, flags)
-
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Dataset.Builder()
         } else {
@@ -428,19 +693,15 @@ class VaultMintAutofillService : AutofillService() {
             Dataset.Builder(presentation)
         }
         builder.setAuthentication(pendingIntent.intentSender)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            builder.setValue(targetId, AutofillValue.forText(""), presentation)
-        } else {
-            @Suppress("DEPRECATION")
-            builder.setValue(targetId, AutofillValue.forText(""))
-        }
+        attachTextOrEmptyField(builder, targetId, AutofillValue.forText(""), presentation, inlinePresentation)
         return builder.build()
     }
 
     private fun buildOtpDataset(
         title: String,
         account: VaultSecretPayload.AuthenticatorAccount,
-        otpId: AutofillId
+        otpId: AutofillId,
+        inlinePresentation: InlinePresentation?
     ): Dataset? {
         val codeResult = runCatching {
             TotpEngine.generateCode(
@@ -466,19 +727,21 @@ class VaultMintAutofillService : AutofillService() {
             @Suppress("DEPRECATION")
             Dataset.Builder(presentation)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            builder.setValue(otpId, AutofillValue.forText(codeResult.code), presentation)
-        } else {
-            @Suppress("DEPRECATION")
-            builder.setValue(otpId, AutofillValue.forText(codeResult.code))
-        }
+        attachTextOrEmptyField(
+            builder = builder,
+            targetId = otpId,
+            value = AutofillValue.forText(codeResult.code),
+            menuPresentation = presentation,
+            inlinePresentation = inlinePresentation
+        )
         return builder.build()
     }
 
     private fun buildPasswordDataset(
         title: String,
         account: VaultSecretPayload.PasswordAccount,
-        fields: ParsedAutofillFields
+        fields: ParsedAutofillFields,
+        inlinePresentation: InlinePresentation?
     ): Dataset? {
         val label = "$title (${account.username.ifBlank { account.email }})"
         val presentation = RemoteViews(packageName, android.R.layout.simple_list_item_1).apply {
@@ -495,33 +758,64 @@ class VaultMintAutofillService : AutofillService() {
         fields.usernameId?.let { id ->
             val userVal = account.username.ifBlank { account.email }
             if (userVal.isNotBlank()) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    builder.setValue(id, AutofillValue.forText(userVal), presentation)
-                } else {
-                    @Suppress("DEPRECATION")
-                    builder.setValue(id, AutofillValue.forText(userVal))
-                }
+                attachTextOrEmptyField(
+                    builder = builder,
+                    targetId = id,
+                    value = AutofillValue.forText(userVal),
+                    menuPresentation = presentation,
+                    inlinePresentation = inlinePresentation
+                )
                 hasValue = true
             }
         }
         fields.passwordId?.let { id ->
             if (account.password.isNotBlank()) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    builder.setValue(id, AutofillValue.forText(account.password), presentation)
-                } else {
-                    @Suppress("DEPRECATION")
-                    builder.setValue(id, AutofillValue.forText(account.password))
-                }
+                attachTextOrEmptyField(
+                    builder = builder,
+                    targetId = id,
+                    value = AutofillValue.forText(account.password),
+                    menuPresentation = presentation,
+                    inlinePresentation = inlinePresentation
+                )
                 hasValue = true
             }
         }
         return if (hasValue) builder.build() else null
     }
 
+    private fun attachTextOrEmptyField(
+        builder: Dataset.Builder,
+        targetId: AutofillId,
+        value: AutofillValue,
+        menuPresentation: RemoteViews,
+        inlinePresentation: InlinePresentation?
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val presBuilder = Presentations.Builder()
+                .setMenuPresentation(menuPresentation)
+            if (inlinePresentation != null) {
+                presBuilder.setInlinePresentation(inlinePresentation)
+            }
+            val field = Field.Builder()
+                .setValue(value)
+                .setPresentations(presBuilder.build())
+                .build()
+            builder.setField(targetId, field)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && inlinePresentation != null) {
+            @Suppress("DEPRECATION")
+            builder.setValue(targetId, value, menuPresentation, inlinePresentation)
+        } else {
+            @Suppress("DEPRECATION")
+            builder.setValue(targetId, value)
+        }
+    }
+
     companion object {
         internal const val REQUEST_CODE_LOCKED_AUTH = 1001
         internal const val REQUEST_CODE_PICKER_PASSWORD = 1002
         internal const val REQUEST_CODE_PICKER_OTP = 1003
+        internal const val REQUEST_CODE_INLINE_ATTRIBUTION = 1004
+        internal const val REQUEST_CODE_SAVE_CONFIRM = 1005
 
         internal fun computeUnlockedFillPlan(
             allItems: List<DecryptedVaultItem>,

@@ -44,6 +44,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -90,6 +91,7 @@ fun HomeDashboardScreen(
     onOpenGenerator: () -> Unit,
     onOpenQrScanner: () -> Unit,
     onOpenBackupSettings: () -> Unit,
+    onOpenSecurityAudit: () -> Unit = {},
     onRecommendationClick: (SecurityRecommendationTarget) -> Unit = {},
     onOpenItem: (String) -> Unit
 ) {
@@ -211,6 +213,7 @@ fun HomeDashboardScreen(
             SecurityScoreCard(
                 securityScore = securityScore,
                 securityPrefs = securityPrefs,
+                onOpenSecurityAudit = onOpenSecurityAudit,
                 onRecommendationClick = onRecommendationClick
             )
         }
@@ -457,6 +460,7 @@ private fun VaultStatPill(
 private fun SecurityScoreCard(
     securityScore: VaultSecurityScore,
     securityPrefs: AppSecurityPreferences,
+    onOpenSecurityAudit: () -> Unit,
     onRecommendationClick: (SecurityRecommendationTarget) -> Unit
 ) {
     val targetFraction = (securityScore.score / 100f).coerceIn(0f, 1f)
@@ -473,6 +477,7 @@ private fun SecurityScoreCard(
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
 
     VaultCard(
+        onClick = onOpenSecurityAudit,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("home_security_score_card")
@@ -589,6 +594,24 @@ private fun SecurityScoreCard(
                         }
                     )
                 }
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            TextButton(
+                onClick = onOpenSecurityAudit,
+                modifier = Modifier.testTag("home_open_security_audit_button")
+            ) {
+                Text("Security Audit & Breach Check")
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }

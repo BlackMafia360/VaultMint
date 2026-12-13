@@ -44,13 +44,17 @@ object BrowserTrustAllowlist {
     )
 
     val PINNED_BROWSER_CERT_SHA256: Map<String, Set<String>> = mapOf(
-        "com.android.chrome" to setOf("REPLACE_WITH_REAL_CHROME_SHA256_CERT_HASH"),
+        // Verified official release signing certificate SHA-256 fingerprints (lowercase hex)
+        "com.android.chrome" to setOf("f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83"),
         "com.chrome.beta" to setOf("REPLACE_WITH_REAL_CHROME_BETA_SHA256_CERT_HASH"),
-        "com.brave.browser" to setOf("REPLACE_WITH_REAL_BRAVE_SHA256_CERT_HASH"),
-        "org.mozilla.firefox" to setOf("REPLACE_WITH_REAL_FIREFOX_SHA256_CERT_HASH"),
+        "com.brave.browser" to setOf("9c2db70513515fdbfbbc585b3edf3d7123d4dc67c94ffd306361c1d79bbf18ac"),
+        "org.mozilla.firefox" to setOf("a78b62a5165b4494b2fead9e76a280d22d937fee6251aece599446b2ea319b04"),
         "com.microsoft.emmx" to setOf("REPLACE_WITH_REAL_EDGE_SHA256_CERT_HASH"),
         "com.sec.android.app.sbrowser" to setOf("REPLACE_WITH_REAL_SAMSUNG_INTERNET_SHA256_CERT_HASH"),
-        "com.duckduckgo.mobile.android" to setOf("REPLACE_WITH_REAL_DUCKDUCKGO_SHA256_CERT_HASH"),
+        "com.duckduckgo.mobile.android" to setOf(
+            "054d3e5c2de78464b79bf934416c4230bba3e1651f928d15cd18934074e29b15",
+            "bb7bb31c573c46a1da7fc5c528a6acf432108456feec50810c7f33694eb3d2d4"
+        ),
         "com.opera.browser" to setOf("REPLACE_WITH_REAL_OPERA_SHA256_CERT_HASH"),
         "com.vivaldi.browser" to setOf("REPLACE_WITH_REAL_VIVALDI_SHA256_CERT_HASH")
     )

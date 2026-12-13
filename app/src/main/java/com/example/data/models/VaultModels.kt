@@ -28,6 +28,10 @@ enum class ClipboardTimeout(val seconds: Int, val label: String) {
 enum class VaultCategory(val displayName: String, val shortLabel: String) {
     PASSWORD("Passwords & Accounts", "Passwords"),
     AUTHENTICATOR("2FA Authenticator", "2FA Codes"),
+    PASSKEY("Passkeys", "Passkeys"),
+    BANK_CARD("Bank Cards", "Cards"),
+    CRYPTO_WALLET("Crypto Wallets", "Crypto"),
+    SOFTWARE_LICENSE("Software Licenses", "Licenses"),
     RECOVERY_CODES("Recovery Codes", "Recovery"),
     API_KEY("API Keys & Tokens", "API Keys"),
     SECURE_NOTE("Secure Notes", "Notes"),
@@ -49,6 +53,19 @@ data class RecoveryCodeEntry(
 )
 
 @Serializable
+data class PasswordHistoryEntry(
+    val password: String,
+    val changedAtMillis: Long
+)
+
+@Serializable
+data class CustomFieldEntry(
+    val label: String,
+    val value: String,
+    val isHidden: Boolean = false
+)
+
+@Serializable
 sealed interface VaultSecretPayload {
     @Serializable
     data class PasswordAccount(
@@ -58,7 +75,10 @@ sealed interface VaultSecretPayload {
         val password: String = "",
         val websiteUrl: String = "",
         val notes: String = "",
-        val categoryLabel: String = "General"
+        val categoryLabel: String = "General",
+        val passwordUpdatedAt: Long = 0L,
+        val passwordHistory: List<PasswordHistoryEntry> = emptyList(),
+        val customFields: List<CustomFieldEntry> = emptyList()
     ) : VaultSecretPayload
 
     @Serializable
@@ -70,6 +90,58 @@ sealed interface VaultSecretPayload {
         val digits: Int = 6,
         val periodSeconds: Int = 30,
         val folderName: String = ""
+    ) : VaultSecretPayload
+
+    @Serializable
+    data class PasskeyCredential(
+        val relyingPartyId: String,
+        val relyingPartyName: String = "",
+        val userName: String = "",
+        val userDisplayName: String = "",
+        val userHandleBase64: String,
+        val credentialIdBase64: String,
+        val privateKeyPkcs8Base64: String,
+        val publicKeySpkiBase64: String,
+        val signCount: Long = 0L,
+        val origin: String = "",
+        val packageName: String = "",
+        val notes: String = ""
+    ) : VaultSecretPayload
+
+    @Serializable
+    data class BankCard(
+        val cardName: String,
+        val cardholderName: String = "",
+        val cardNumber: String = "",
+        val expiryMonth: String = "",
+        val expiryYear: String = "",
+        val cvv: String = "",
+        val pin: String = "",
+        val billingZip: String = "",
+        val notes: String = "",
+        val customFields: List<CustomFieldEntry> = emptyList()
+    ) : VaultSecretPayload
+
+    @Serializable
+    data class CryptoWallet(
+        val walletName: String,
+        val network: String = "",
+        val seedPhrase: String = "",
+        val privateKey: String = "",
+        val publicAddress: String = "",
+        val notes: String = "",
+        val customFields: List<CustomFieldEntry> = emptyList()
+    ) : VaultSecretPayload
+
+    @Serializable
+    data class SoftwareLicense(
+        val productName: String,
+        val licenseKey: String = "",
+        val registeredEmail: String = "",
+        val edition: String = "",
+        val expiryDate: String = "",
+        val notes: String = "",
+        val customFields: List<CustomFieldEntry> = emptyList()
     ) : VaultSecretPayload
 
     @Serializable
@@ -87,7 +159,8 @@ sealed interface VaultSecretPayload {
         val secret: String = "",
         val endpointUrl: String = "",
         val notes: String = "",
-        val categoryLabel: String = "Development"
+        val categoryLabel: String = "Development",
+        val customFields: List<CustomFieldEntry> = emptyList()
     ) : VaultSecretPayload
 
     @Serializable
@@ -112,7 +185,8 @@ sealed interface VaultSecretPayload {
         val email: String = "",
         val phone: String = "",
         val address: String = "",
-        val additionalInfo: String = ""
+        val additionalInfo: String = "",
+        val customFields: List<CustomFieldEntry> = emptyList()
     ) : VaultSecretPayload
 }
 

@@ -53,7 +53,9 @@ import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import com.example.VaultMintContainer
 import com.example.core.biometric.BiometricCapability
+import com.example.data.models.CustomFieldEntry
 import com.example.data.models.DecryptedVaultItem
+import com.example.data.models.PasswordHistoryEntry
 import com.example.data.models.RecoveryCodeEntry
 import com.example.data.models.TotpAlgorithm
 import com.example.data.models.VaultCategory
@@ -100,17 +102,22 @@ fun VaultItemEditorScreen(
     var isSaving by remember { mutableStateOf(false) }
 
     // Shared form fields
-    var f1 by remember { mutableStateOf("") } // title / service / network / issuer
-    var f2 by remember { mutableStateOf("") } // username / account / email / security
-    var f3 by remember { mutableStateOf("") } // email / secretBase32 / apiKey / phone
-    var f4 by remember { mutableStateOf("") } // password / accessToken / address
-    var f5 by remember { mutableStateOf("") } // url / secret / content / additional
-    var f6 by remember { mutableStateOf("") } // notes / endpoint
-    var f7 by remember { mutableStateOf("General") } // category label / authenticator folder
+    var f1 by remember { mutableStateOf("") } // title / service / network / issuer / cardName / walletName / productName
+    var f2 by remember { mutableStateOf("") } // username / account / security / cardholder / network / edition
+    var f3 by remember { mutableStateOf("") } // email / secretBase32 / apiKey / cardNumber / publicAddr / licenseKey
+    var f4 by remember { mutableStateOf("") } // password / accessToken / phone / expiryMonth / seedPhrase / registeredEmail
+    var f5 by remember { mutableStateOf("") } // url / secret / content / address / expiryYear / privateKey / expiryDate
+    var f6 by remember { mutableStateOf("") } // notes / endpoint / additionalInfo / cvv
+    var f7 by remember { mutableStateOf("General") } // category label / authenticator folder / pin
+    var f8 by remember { mutableStateOf("") } // billingZip
     var totpAlgorithm by remember { mutableStateOf(TotpAlgorithm.SHA1) }
     var totpDigits by remember { mutableStateOf(6) }
     var totpPeriod by remember { mutableStateOf(30) }
     var existingRecoveryEntries by remember { mutableStateOf<List<RecoveryCodeEntry>>(emptyList()) }
+    var existingPasswordUpdatedAt by remember { mutableStateOf(0L) }
+    var existingPasswordHistory by remember { mutableStateOf<List<PasswordHistoryEntry>>(emptyList()) }
+    var existingPasskeyPayload by remember { mutableStateOf<VaultSecretPayload.PasskeyCredential?>(null) }
+    var customFields by remember { mutableStateOf<List<CustomFieldEntry>>(emptyList()) }
 
     // Separate reveal flags for masked secret inputs (all default to masked = false)
     var showPasswordSecret by remember { mutableStateOf(false) }
@@ -119,6 +126,12 @@ fun VaultItemEditorScreen(
     var showAccessTokenSecret by remember { mutableStateOf(false) }
     var showApiSecret by remember { mutableStateOf(false) }
     var showWifiSecret by remember { mutableStateOf(false) }
+    var showCardSecret by remember { mutableStateOf(false) }
+    var showCvvSecret by remember { mutableStateOf(false) }
+    var showPinSecret by remember { mutableStateOf(false) }
+    var showSeedSecret by remember { mutableStateOf(false) }
+    var showPrivateKeySecret by remember { mutableStateOf(false) }
+    var showLicenseKeySecret by remember { mutableStateOf(false) }
 
     val secretKeyboardOptions = remember {
         KeyboardOptions(
@@ -169,11 +182,35 @@ fun VaultItemEditorScreen(
                     is VaultSecretPayload.PasswordAccount -> {
                         f1 = p.serviceName; f2 = p.username; f3 = p.email; f4 = p.password
                         f5 = p.websiteUrl; f6 = p.notes; f7 = p.categoryLabel
+                        existingPasswordUpdatedAt = p.passwordUpdatedAt
+                        existingPasswordHistory = p.passwordHistory
+                        customFields = p.customFields
                     }
                     is VaultSecretPayload.AuthenticatorAccount -> {
                         f1 = p.issuer; f2 = p.accountName; f3 = p.secretBase32
                         f7 = p.folderName
                         totpAlgorithm = p.algorithm; totpDigits = p.digits; totpPeriod = p.periodSeconds
+                    }
+                    is VaultSecretPayload.PasskeyCredential -> {
+                        existingPasskeyPayload = p
+                        f1 = p.relyingPartyName.ifBlank { p.relyingPartyId }
+                        f6 = p.notes
+                    }
+                    is VaultSecretPayload.BankCard -> {
+                        f1 = p.cardName; f2 = p.cardholderName; f3 = p.cardNumber
+                        f4 = p.expiryMonth; f5 = p.expiryYear; f6 = p.cvv; f7 = p.pin
+                        f8 = p.billingZip; customFields = p.customFields
+                        existingRecoveryEntries = listOf(RecoveryCodeEntry(p.notes, false)) // preserve notes via dedicated field below
+                    }
+                    is VaultSecretPayload.CryptoWallet -> {
+                        f1 = p.walletName; f2 = p.network; f3 = p.publicAddress
+                        f4 = p.seedPhrase; f5 = p.privateKey; f6 = p.notes
+                        customFields = p.customFields
+                    }
+                    is VaultSecretPayload.SoftwareLicense -> {
+                        f1 = p.productName; f2 = p.edition; f3 = p.licenseKey
+                        f4 = p.registeredEmail; f5 = p.expiryDate; f6 = p.notes
+                        customFields = p.customFields
                     }
                     is VaultSecretPayload.RecoveryCodes -> {
                         f1 = p.serviceName
@@ -184,6 +221,7 @@ fun VaultItemEditorScreen(
                     is VaultSecretPayload.ApiKeyToken -> {
                         f1 = p.serviceName; f3 = p.apiKey; f4 = p.accessToken
                         f5 = p.secret; f6 = p.endpointUrl; f2 = p.notes; f7 = p.categoryLabel
+                        customFields = p.customFields
                     }
                     is VaultSecretPayload.SecureNote -> {
                         f1 = p.title; f5 = p.content; f7 = p.categoryLabel
@@ -193,6 +231,7 @@ fun VaultItemEditorScreen(
                     }
                     is VaultSecretPayload.PersonalInfo -> {
                         f1 = p.title; f2 = p.fullName; f3 = p.email; f4 = p.phone; f5 = p.address; f6 = p.additionalInfo
+                        customFields = p.customFields
                     }
                 }
             } else {
@@ -303,9 +342,12 @@ fun VaultItemEditorScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (existingItemId == null) {
+                val creatableCategories = remember {
+                    VaultCategory.entries.filter { it != VaultCategory.PASSKEY }
+                }
                 Text("Category", style = MaterialTheme.typography.labelLarge)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(VaultCategory.entries) { cat ->
+                    items(creatableCategories) { cat ->
                         FilterChip(
                             selected = category == cat,
                             onClick = {
@@ -313,11 +355,12 @@ fun VaultItemEditorScreen(
                                 category = cat
                                 errorMessage = null
                                 f1 = ""; f2 = if (cat == VaultCategory.WIFI) "WPA2/WPA3" else ""
-                                f3 = ""; f4 = ""; f5 = ""; f6 = ""
+                                f3 = ""; f4 = ""; f5 = ""; f6 = ""; f8 = ""
+                                customFields = emptyList()
                                 f7 = when (cat) {
                                     VaultCategory.API_KEY -> "Development"
                                     VaultCategory.SECURE_NOTE -> "Private"
-                                    VaultCategory.AUTHENTICATOR -> ""
+                                    VaultCategory.AUTHENTICATOR, VaultCategory.BANK_CARD -> ""
                                     else -> "General"
                                 }
                             },
@@ -400,6 +443,11 @@ fun VaultItemEditorScreen(
                     )
                     OutlinedTextField(f7, { onUserActivity(); f7 = it }, label = { Text("Category Label") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(f6, { onUserActivity(); f6 = it }, label = { Text("Notes") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                    CustomFieldsEditorSection(
+                        fields = customFields,
+                        onFieldsChange = { customFields = it },
+                        onUserActivity = onUserActivity
+                    )
                 }
 
                 VaultCategory.AUTHENTICATOR -> {
@@ -436,6 +484,203 @@ fun VaultItemEditorScreen(
                             }
                         }
                     }
+                }
+
+                VaultCategory.PASSKEY -> {
+                    val pk = existingPasskeyPayload
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = pk?.relyingPartyName?.ifBlank { pk.relyingPartyId } ?: "FIDO2 Passkey",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "Username: ${pk?.userName.orEmpty()} • Domain: ${pk?.relyingPartyId.orEmpty()}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "Cryptographic EC P-256 keys are hardware-bound to Android Credential Manager and stay preserved when updating notes.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    OutlinedTextField(f1, { onUserActivity(); f1 = it }, label = { Text("Display Label *") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f6, { onUserActivity(); f6 = it }, label = { Text("Notes") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                }
+
+                VaultCategory.BANK_CARD -> {
+                    val notesVal = existingRecoveryEntries.firstOrNull()?.code.orEmpty()
+                    OutlinedTextField(f1, { onUserActivity(); f1 = it }, label = { Text("Card Label (e.g., Personal Visa) *") }, modifier = Modifier.fillMaxWidth().testTag("editor_card_name"))
+                    OutlinedTextField(f2, { onUserActivity(); f2 = it }, label = { Text("Cardholder Name") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = f3,
+                        onValueChange = { onUserActivity(); f3 = it },
+                        label = { Text("Card Number") },
+                        visualTransformation = if (showCardSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false),
+                        trailingIcon = {
+                            IconButton(onClick = { showCardSecret = !showCardSecret }) {
+                                Icon(
+                                    imageVector = if (showCardSecret) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = if (showCardSecret) "Hide Card Number" else "Reveal Card Number"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("editor_card_number")
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = f4,
+                            onValueChange = { onUserActivity(); f4 = it },
+                            label = { Text("Expiry MM") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = f5,
+                            onValueChange = { onUserActivity(); f5 = it },
+                            label = { Text("Expiry YYYY") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = f6,
+                            onValueChange = { onUserActivity(); f6 = it },
+                            label = { Text("CVV") },
+                            visualTransformation = if (showCvvSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false),
+                            trailingIcon = {
+                                IconButton(onClick = { showCvvSecret = !showCvvSecret }) {
+                                    Icon(
+                                        imageVector = if (showCvvSecret) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                        contentDescription = "Toggle CVV visibility"
+                                    )
+                                }
+                            },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = f7,
+                            onValueChange = { onUserActivity(); f7 = it },
+                            label = { Text("PIN") },
+                            visualTransformation = if (showPinSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false),
+                            trailingIcon = {
+                                IconButton(onClick = { showPinSecret = !showPinSecret }) {
+                                    Icon(
+                                        imageVector = if (showPinSecret) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                        contentDescription = "Toggle PIN visibility"
+                                    )
+                                }
+                            },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    OutlinedTextField(f8, { onUserActivity(); f8 = it }, label = { Text("Billing ZIP / Postal Code") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = notesVal,
+                        onValueChange = { nextNotes ->
+                            onUserActivity()
+                            existingRecoveryEntries = listOf(RecoveryCodeEntry(nextNotes, false))
+                        },
+                        label = { Text("Notes") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    CustomFieldsEditorSection(
+                        fields = customFields,
+                        onFieldsChange = { customFields = it },
+                        onUserActivity = onUserActivity
+                    )
+                }
+
+                VaultCategory.CRYPTO_WALLET -> {
+                    OutlinedTextField(f1, { onUserActivity(); f1 = it }, label = { Text("Wallet Name *") }, modifier = Modifier.fillMaxWidth().testTag("editor_wallet_name"))
+                    OutlinedTextField(f2, { onUserActivity(); f2 = it }, label = { Text("Network / Chain (e.g., Ethereum, Bitcoin)") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f3, { onUserActivity(); f3 = it }, label = { Text("Public Address") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = f4,
+                        onValueChange = { onUserActivity(); f4 = it },
+                        label = { Text("Recovery Seed Phrase (12/24 words)") },
+                        visualTransformation = if (showSeedSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = secretKeyboardOptions,
+                        trailingIcon = {
+                            IconButton(onClick = { showSeedSecret = !showSeedSecret }) {
+                                Icon(
+                                    imageVector = if (showSeedSecret) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = "Toggle Seed Phrase visibility"
+                                )
+                            }
+                        },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth().testTag("editor_crypto_seed")
+                    )
+                    OutlinedTextField(
+                        value = f5,
+                        onValueChange = { onUserActivity(); f5 = it },
+                        label = { Text("Private Key") },
+                        visualTransformation = if (showPrivateKeySecret) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = secretKeyboardOptions,
+                        trailingIcon = {
+                            IconButton(onClick = { showPrivateKeySecret = !showPrivateKeySecret }) {
+                                Icon(
+                                    imageVector = if (showPrivateKeySecret) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = "Toggle Private Key visibility"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(f6, { onUserActivity(); f6 = it }, label = { Text("Notes") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                    CustomFieldsEditorSection(
+                        fields = customFields,
+                        onFieldsChange = { customFields = it },
+                        onUserActivity = onUserActivity
+                    )
+                }
+
+                VaultCategory.SOFTWARE_LICENSE -> {
+                    OutlinedTextField(f1, { onUserActivity(); f1 = it }, label = { Text("Product / Software Name *") }, modifier = Modifier.fillMaxWidth().testTag("editor_license_product"))
+                    OutlinedTextField(
+                        value = f3,
+                        onValueChange = { onUserActivity(); f3 = it },
+                        label = { Text("License / Serial Key") },
+                        visualTransformation = if (showLicenseKeySecret) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = secretKeyboardOptions,
+                        trailingIcon = {
+                            IconButton(onClick = { showLicenseKeySecret = !showLicenseKeySecret }) {
+                                Icon(
+                                    imageVector = if (showLicenseKeySecret) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = "Toggle License Key visibility"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("editor_license_key")
+                    )
+                    OutlinedTextField(f4, { onUserActivity(); f4 = it }, label = { Text("Registered Email") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f2, { onUserActivity(); f2 = it }, label = { Text("Edition / Plan") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f5, { onUserActivity(); f5 = it }, label = { Text("Expiration / Renewal Date") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(f6, { onUserActivity(); f6 = it }, label = { Text("Notes") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                    CustomFieldsEditorSection(
+                        fields = customFields,
+                        onFieldsChange = { customFields = it },
+                        onUserActivity = onUserActivity
+                    )
                 }
 
                 VaultCategory.RECOVERY_CODES -> {
@@ -507,6 +752,11 @@ fun VaultItemEditorScreen(
                     OutlinedTextField(f6, { onUserActivity(); f6 = it }, label = { Text("Endpoint or URL") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(f7, { onUserActivity(); f7 = it }, label = { Text("Category") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(f2, { onUserActivity(); f2 = it }, label = { Text("Notes") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                    CustomFieldsEditorSection(
+                        fields = customFields,
+                        onFieldsChange = { customFields = it },
+                        onUserActivity = onUserActivity
+                    )
                 }
 
                 VaultCategory.SECURE_NOTE -> {
@@ -549,6 +799,11 @@ fun VaultItemEditorScreen(
                     OutlinedTextField(f4, { onUserActivity(); f4 = it }, label = { Text("Phone") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(f5, { onUserActivity(); f5 = it }, label = { Text("Address") }, minLines = 2, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(f6, { onUserActivity(); f6 = it }, label = { Text("Additional Information") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                    CustomFieldsEditorSection(
+                        fields = customFields,
+                        onFieldsChange = { customFields = it },
+                        onUserActivity = onUserActivity
+                    )
                 }
             }
 
@@ -582,6 +837,9 @@ fun VaultItemEditorScreen(
                 Button(
                     enabled = isLoaded && !isSaving,
                     onClick = {
+                        val cleanCustomFields = customFields
+                            .map { it.copy(label = it.label.trim(), value = it.value.trim()) }
+                            .filter { it.label.isNotEmpty() || it.value.isNotEmpty() }
                         val payload: VaultSecretPayload? = when (category) {
                             VaultCategory.PASSWORD -> {
                                 if (f1.isBlank()) { errorMessage = "Enter a service or website name."; null }
@@ -592,7 +850,10 @@ fun VaultItemEditorScreen(
                                     password = f4,
                                     websiteUrl = f5.trim(),
                                     notes = f6.trim(),
-                                    categoryLabel = f7.trim().ifBlank { "General" }
+                                    categoryLabel = f7.trim().ifBlank { "General" },
+                                    passwordUpdatedAt = existingPasswordUpdatedAt,
+                                    passwordHistory = existingPasswordHistory,
+                                    customFields = cleanCustomFields
                                 )
                             }
                             VaultCategory.AUTHENTICATOR -> {
@@ -611,6 +872,57 @@ fun VaultItemEditorScreen(
                                         folderName = f7.trim()
                                     )
                                 }
+                            }
+                            VaultCategory.PASSKEY -> {
+                                val base = existingPasskeyPayload
+                                if (base == null) {
+                                    errorMessage = "Passkeys are created automatically by websites/apps via Android Passkeys."
+                                    null
+                                } else {
+                                    base.copy(
+                                        relyingPartyName = f1.trim().ifBlank { base.relyingPartyId },
+                                        notes = f6.trim()
+                                    )
+                                }
+                            }
+                            VaultCategory.BANK_CARD -> {
+                                if (f1.isBlank()) { errorMessage = "Enter a card label."; null }
+                                else VaultSecretPayload.BankCard(
+                                    cardName = f1.trim(),
+                                    cardholderName = f2.trim(),
+                                    cardNumber = f3.trim(),
+                                    expiryMonth = f4.trim(),
+                                    expiryYear = f5.trim(),
+                                    cvv = f6.trim(),
+                                    pin = f7.trim(),
+                                    billingZip = f8.trim(),
+                                    notes = existingRecoveryEntries.firstOrNull()?.code?.trim().orEmpty(),
+                                    customFields = cleanCustomFields
+                                )
+                            }
+                            VaultCategory.CRYPTO_WALLET -> {
+                                if (f1.isBlank()) { errorMessage = "Enter a wallet name."; null }
+                                else VaultSecretPayload.CryptoWallet(
+                                    walletName = f1.trim(),
+                                    network = f2.trim(),
+                                    publicAddress = f3.trim(),
+                                    seedPhrase = f4.trim(),
+                                    privateKey = f5.trim(),
+                                    notes = f6.trim(),
+                                    customFields = cleanCustomFields
+                                )
+                            }
+                            VaultCategory.SOFTWARE_LICENSE -> {
+                                if (f1.isBlank()) { errorMessage = "Enter a product name."; null }
+                                else VaultSecretPayload.SoftwareLicense(
+                                    productName = f1.trim(),
+                                    edition = f2.trim(),
+                                    licenseKey = f3.trim(),
+                                    registeredEmail = f4.trim(),
+                                    expiryDate = f5.trim(),
+                                    notes = f6.trim(),
+                                    customFields = cleanCustomFields
+                                )
                             }
                             VaultCategory.RECOVERY_CODES -> {
                                 if (f1.isBlank()) { errorMessage = "Enter a service name."; null }
@@ -632,7 +944,8 @@ fun VaultItemEditorScreen(
                                     secret = f5.trim(),
                                     endpointUrl = f6.trim(),
                                     notes = f2.trim(),
-                                    categoryLabel = f7.trim().ifBlank { "Development" }
+                                    categoryLabel = f7.trim().ifBlank { "Development" },
+                                    customFields = cleanCustomFields
                                 )
                             }
                             VaultCategory.SECURE_NOTE -> {
@@ -651,7 +964,8 @@ fun VaultItemEditorScreen(
                                     email = f3.trim(),
                                     phone = f4.trim(),
                                     address = f5.trim(),
-                                    additionalInfo = f6.trim()
+                                    additionalInfo = f6.trim(),
+                                    customFields = cleanCustomFields
                                 )
                             }
                         }

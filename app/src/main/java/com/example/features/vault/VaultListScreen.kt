@@ -89,7 +89,8 @@ fun VaultListScreen(
     onToggleItemFavorite: (String, Boolean) -> Unit,
     onDeleteItems: (Set<String>) -> Unit = {},
     onOpenItem: (String) -> Unit,
-    onOpenTrash: () -> Unit = {}
+    onOpenTrash: () -> Unit = {},
+    onOpenSecurityAudit: () -> Unit = {}
 ) {
     val haptics = LocalHapticFeedback.current
     var showHealthDialog by remember { mutableStateOf(false) }
@@ -140,6 +141,10 @@ fun VaultListScreen(
             onOpenItem = { id ->
                 showHealthDialog = false
                 onOpenItem(id)
+            },
+            onOpenFullAudit = {
+                showHealthDialog = false
+                onOpenSecurityAudit()
             }
         )
     }
@@ -494,7 +499,8 @@ fun VaultListScreen(
 private fun PasswordHealthDialog(
     health: VaultPasswordHealth,
     onDismiss: () -> Unit,
-    onOpenItem: (String) -> Unit
+    onOpenItem: (String) -> Unit,
+    onOpenFullAudit: () -> Unit
 ) {
     val combined = remember(health) {
         val reusedTagged = health.reusedItems.map { "Reused" to it }
@@ -508,7 +514,7 @@ private fun PasswordHealthDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Free offline audit of ${health.totalPasswords} saved passwords. Tap an account to update its password.",
+                    "Free offline audit of ${health.totalPasswords} saved passwords. Tap an account to update its password or run a full Breach & 2FA Audit.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -556,6 +562,14 @@ private fun PasswordHealthDialog(
             }
         },
         confirmButton = {
+            Button(
+                onClick = onOpenFullAudit,
+                modifier = Modifier.testTag("password_health_full_audit_button")
+            ) {
+                Text("Full Security Audit")
+            }
+        },
+        dismissButton = {
             TextButton(onClick = onDismiss) { Text("Close") }
         }
     )

@@ -304,7 +304,7 @@ fun TrashScreen(
                 Text("Trash is empty", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Deleted vault items and 2FA keys appear here so you can restore them anytime before permanent removal.",
+                    "Deleted vault items and 2FA keys appear here so you can restore them anytime. Items are automatically permanently deleted after 30 days.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -317,6 +317,20 @@ fun TrashScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                item(key = "trash_retention_banner") {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Items in Trash are automatically permanently deleted after 30 days.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        )
+                    }
+                }
                 items(trashItems, key = { it.id }) { item ->
                     val isSelected = activeSelection.contains(item.id)
                     Surface(

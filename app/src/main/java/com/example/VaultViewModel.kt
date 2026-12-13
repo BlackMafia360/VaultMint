@@ -9,16 +9,21 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.core.backup.AutoBackupTrigger
 import com.example.core.backup.BackupPackageManager
 import com.example.core.backup.CsvImportPreview
 import com.example.core.backup.CsvVaultImporter
 import com.example.core.backup.DriveAuthOutcome
 import com.example.core.backup.DriveBackupWorker
 import com.example.core.backup.ParsedBackupPreview
+import com.example.core.backup.VaultPortableExporter
 import com.example.core.biometric.BiometricCapability
 import com.example.core.biometric.BiometricCryptoResult
 import com.example.core.crypto.VaultCryptoEngine
+import com.example.core.security.BreachCheckClient
 import com.example.core.security.MasterPasswordPolicy
+import com.example.core.security.SecurityAuditEngine
+import com.example.core.security.SecurityAuditReport
 import com.example.core.security.VaultLockState
 import com.example.data.local.AppSecurityPreferences
 import com.example.data.models.AutoLockTimeout
@@ -190,8 +195,29 @@ class VaultViewModel(
     private val _csvImportDestinationHint = MutableStateFlow<CsvImportDestination?>(null)
     val csvImportDestinationHint: StateFlow<CsvImportDestination?> = _csvImportDestinationHint.asStateFlow()
 
+    val breachedItemIds: StateFlow<Set<String>> =
+        container.preferencesStore.breachedItemIds
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    val lastBreachCheckMillis: StateFlow<Long?> =
+        container.preferencesStore.lastBreachCheckTimestamp
+            .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    private val _isCheckingBreaches = MutableStateFlow(false)
+    val isCheckingBreaches: StateFlow<Boolean> = _isCheckingBreaches.asStateFlow()
+
+    private val _breachCheckError = MutableStateFlow<String?>(null)
+    val breachCheckError: StateFlow<String?> = _breachCheckError.asStateFlow()
+
     private var lastDriveAccessToken: String? = null
     private var pendingOnboardingMasterPassword: CharArray? = null
+
+    private fun triggerAutoBackup() {
+        val app = appContext.applicationContext as? VaultMintApplication ?: return
+        viewModelScope.launch {
+            runCatching { AutoBackupTrigger.scheduleIfEnabled(app) }
+        }
+    }
 
     private fun clearPendingOnboardingPassword() {
         pendingOnboardingMasterPassword?.let { VaultCryptoEngine.zeroizeChars(it) }
@@ -362,6 +388,37 @@ class VaultViewModel(
         }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, VaultPasswordHealth())
+
+    private val allDecryptedForAudit: StateFlow<List<DecryptedVaultItem>> = combine(
+        allSummaries,
+        lockState,
+        unlockEpoch
+    ) { _, state, _ ->
+        if (state != VaultLockState.UNLOCKED) {
+            emptyList()
+        } else {
+            runCatching { container.vaultRepository.getAllDecryptedItems() }.getOrElse { emptyList() }
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val securityAuditReport: StateFlow<SecurityAuditReport> = combine(
+        allDecryptedForAudit,
+        breachedItemIds,
+        linkedAppBindings,
+        linkedWebBindings
+    ) { items, breachedIds, appBindings, webBindings ->
+        SecurityAuditEngine.analyze(
+            items = items,
+            breachedItemIds = breachedIds,
+            linkedAppBindings = appBindings,
+            linkedWebBindings = webBindings
+        )
+    }.flowOn(Dispatchers.Default)
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            SecurityAuditReport(0, 100, emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
+        )
 
     val securityScore: StateFlow<VaultSecurityScore> = combine(
         securityPrefs,
@@ -541,6 +598,7 @@ class VaultViewModel(
         viewModelScope.launch {
             container.preferencesStore.removeLinkedAppBinding(itemId, bindingKey)
             _statusMessage.value = "Removed native app link."
+            triggerAutoBackup()
         }
     }
 
@@ -549,6 +607,7 @@ class VaultViewModel(
         viewModelScope.launch {
             container.preferencesStore.removeLinkedWebBinding(itemId, websiteHost)
             _statusMessage.value = "Removed website 2FA link."
+            triggerAutoBackup()
         }
     }
 
@@ -623,6 +682,152 @@ class VaultViewModel(
         viewModelScope.launch {
             container.vaultRepository.disableBiometric()
             _statusMessage.value = "Biometric unlock disabled."
+        }
+    }
+
+    fun unlockWithQuickPin(pin: String) {
+        if (pin.length !in 4..8 || !pin.all { it.isDigit() }) {
+            _authError.value = "Enter your 4–8 digit Quick PIN."
+            return
+        }
+        _authError.value = null
+        _isBusy.value = true
+        viewModelScope.launch {
+            try {
+                val preRemaining = container.vaultRepository.getRemainingUnlockLockoutMillis()
+                if (preRemaining > 0L) {
+                    val secs = ((preRemaining + 999L) / 1000L).coerceAtLeast(1L)
+                    _authError.value = "Too many failed attempts. Please wait ${secs}s before trying again."
+                    return@launch
+                }
+                val ok = container.vaultRepository.unlockWithQuickPin(pin.toCharArray())
+                if (ok) {
+                    _requiresPostRebootMasterPassword.value = false
+                } else {
+                    val stillEnabled = container.vaultRepository.isQuickPinEnabled()
+                    val postRemaining = container.vaultRepository.getRemainingUnlockLockoutMillis()
+                    _authError.value = when {
+                        !stillEnabled -> "Too many incorrect PIN attempts. Quick PIN disabled — unlock with Master Password."
+                        postRemaining > 0L -> {
+                            val secs = ((postRemaining + 999L) / 1000L).coerceAtLeast(1L)
+                            "Incorrect PIN. Wait ${secs}s before trying again."
+                        }
+                        else -> "Incorrect PIN. Please try again."
+                    }
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun enableQuickPin(pin: String) {
+        recordActivity()
+        viewModelScope.launch {
+            runCatching { container.vaultRepository.enableQuickPin(pin.toCharArray()) }
+                .onSuccess { _statusMessage.value = "Quick PIN enabled." }
+                .onFailure { _statusMessage.value = it.localizedMessage ?: "Could not enable Quick PIN." }
+        }
+    }
+
+    fun disableQuickPin() {
+        recordActivity()
+        viewModelScope.launch {
+            container.vaultRepository.disableQuickPin()
+            _statusMessage.value = "Quick PIN disabled."
+        }
+    }
+
+    fun setAutoCopy2faOnAutofill(enabled: Boolean) {
+        recordActivity()
+        viewModelScope.launch {
+            container.preferencesStore.setAutoCopy2faOnAutofill(enabled)
+            _statusMessage.value = if (enabled) {
+                "2FA codes will auto-copy when autofilling passwords."
+            } else {
+                "Auto-copy of 2FA codes disabled."
+            }
+        }
+    }
+
+    suspend fun isAutoBackupKeyConfigured(): Boolean =
+        container.vaultRepository.isAutoBackupKeyConfigured()
+
+    fun toggleAutoBackup(enabled: Boolean, masterPassword: String?) {
+        recordActivity()
+        viewModelScope.launch {
+            if (!enabled) {
+                container.preferencesStore.setAutoBackupEnabled(false)
+                _statusMessage.value = "Auto-Backup to Google Drive paused."
+                return@launch
+            }
+            if (!masterPassword.isNullOrEmpty()) {
+                val configured = container.vaultRepository.configureAutoBackupKey(masterPassword.toCharArray())
+                if (!configured) {
+                    _statusMessage.value = "Incorrect Master Password. Could not enable Auto-Backup."
+                    return@launch
+                }
+            }
+            if (!container.vaultRepository.isAutoBackupKeyConfigured()) {
+                _statusMessage.value = "Confirm Master Password to enable Auto-Backup."
+                return@launch
+            }
+            container.preferencesStore.setAutoBackupEnabled(true)
+            _statusMessage.value = "Auto-Backup enabled. Changes will sync encrypted to Google Drive."
+            triggerAutoBackup()
+        }
+    }
+
+    fun runBreachCheck() {
+        if (_isCheckingBreaches.value) return
+        recordActivity()
+        _isCheckingBreaches.value = true
+        _breachCheckError.value = null
+        viewModelScope.launch {
+            try {
+                val passwordPairs = container.vaultRepository.getDecryptedItemsByCategory(VaultCategory.PASSWORD)
+                    .mapNotNull { item ->
+                        val p = item.payload as? VaultSecretPayload.PasswordAccount ?: return@mapNotNull null
+                        if (p.password.isEmpty()) null else item.id to p.password
+                    }
+                val result = BreachCheckClient.checkItems(passwordPairs)
+                result.onSuccess { summary ->
+                    container.preferencesStore.saveBreachCheckResults(
+                        breachedIds = summary.breachedItemIds,
+                        checkedAtMillis = summary.checkedAtMillis
+                    )
+                    _statusMessage.value = if (summary.breachedItemIds.isEmpty()) {
+                        "Breach check complete • 0 breached passwords across ${summary.checkedCount} account(s)."
+                    } else {
+                        "Alert: ${summary.breachedItemIds.size} password(s) appeared in known public breaches."
+                    }
+                }.onFailure { err ->
+                    _breachCheckError.value = err.localizedMessage
+                        ?: "Could not reach breach database. Check your internet connection."
+                }
+            } finally {
+                _isCheckingBreaches.value = false
+            }
+        }
+    }
+
+    fun restoreHistoricalPassword(itemId: String, historicalPassword: String) {
+        recordActivity()
+        viewModelScope.launch {
+            runCatching {
+                val item = container.vaultRepository.getDecryptedItem(itemId) ?: return@runCatching
+                val p = item.payload as? VaultSecretPayload.PasswordAccount ?: return@runCatching
+                container.vaultRepository.saveItem(
+                    id = item.id,
+                    payload = p.copy(password = historicalPassword),
+                    isFavorite = item.isFavorite
+                )
+            }.onSuccess {
+                _statusMessage.value = "Restored previous password and archived current password in history."
+                triggerAutoBackup()
+            }.onFailure {
+                _statusMessage.value = it.localizedMessage ?: "Could not restore previous password."
+            }
         }
     }
 
@@ -711,6 +916,7 @@ class VaultViewModel(
                     container.preferencesStore.addCustomAuthFolder(payload.folderName)
                 }
                 _statusMessage.value = "Saved to encrypted vault."
+                triggerAutoBackup()
                 onDone(savedId)
             } catch (e: Exception) {
                 val msg = e.localizedMessage ?: "Failed to save item. Unlock vault and retry."
@@ -726,7 +932,10 @@ class VaultViewModel(
         recordActivity()
         viewModelScope.launch {
             runCatching { container.preferencesStore.addCustomAuthFolder(clean) }
-                .onSuccess { _statusMessage.value = "Folder \"$clean\" ready." }
+                .onSuccess {
+                    _statusMessage.value = "Folder \"$clean\" ready."
+                    triggerAutoBackup()
+                }
                 .onFailure { _statusMessage.value = it.localizedMessage ?: "Could not create folder." }
         }
     }
@@ -737,7 +946,10 @@ class VaultViewModel(
         recordActivity()
         viewModelScope.launch {
             runCatching { container.preferencesStore.removeCustomAuthFolder(clean) }
-                .onSuccess { _statusMessage.value = "Deleted empty folder \"$clean\"." }
+                .onSuccess {
+                    _statusMessage.value = "Deleted empty folder \"$clean\"."
+                    triggerAutoBackup()
+                }
                 .onFailure { _statusMessage.value = it.localizedMessage ?: "Could not remove folder." }
         }
     }
@@ -758,6 +970,7 @@ class VaultViewModel(
                 } else {
                     "Moved $movedCount ${if (movedCount == 1) "key" else "keys"} to \"$cleanFolder\"."
                 }
+                triggerAutoBackup()
             } catch (e: Exception) {
                 _statusMessage.value = e.localizedMessage ?: "Failed to move 2FA keys."
             }
@@ -782,6 +995,7 @@ class VaultViewModel(
         recordActivity()
         viewModelScope.launch {
             runCatching { container.vaultRepository.toggleFavorite(id, isFavorite) }
+                .onSuccess { triggerAutoBackup() }
                 .onFailure { _statusMessage.value = it.localizedMessage ?: "Could not update favorite." }
         }
     }
@@ -800,6 +1014,8 @@ class VaultViewModel(
                     payload = payload.copy(codes = updatedCodes),
                     isFavorite = item.isFavorite
                 )
+            }.onSuccess {
+                triggerAutoBackup()
             }.onFailure {
                 _statusMessage.value = it.localizedMessage ?: "Could not update recovery code."
             }
@@ -812,6 +1028,7 @@ class VaultViewModel(
             try {
                 container.vaultRepository.deleteItem(id)
                 _statusMessage.value = "Moved to Trash."
+                triggerAutoBackup()
                 onDone()
             } catch (e: Exception) {
                 _statusMessage.value = e.localizedMessage ?: "Failed to move item to Trash."
@@ -827,6 +1044,7 @@ class VaultViewModel(
             try {
                 val count = container.vaultRepository.deleteItems(idsSnapshot)
                 _statusMessage.value = "Moved $count ${if (count == 1) "item" else "items"} to Trash."
+                triggerAutoBackup()
             } catch (e: Exception) {
                 _statusMessage.value = e.localizedMessage ?: "Failed to move items to Trash."
             }
@@ -837,7 +1055,10 @@ class VaultViewModel(
         recordActivity()
         viewModelScope.launch {
             runCatching { container.vaultRepository.restoreItem(id) }
-                .onSuccess { _statusMessage.value = "Item restored to vault." }
+                .onSuccess {
+                    _statusMessage.value = "Item restored to vault."
+                    triggerAutoBackup()
+                }
                 .onFailure { _statusMessage.value = it.localizedMessage ?: "Failed to restore item." }
         }
     }
@@ -850,6 +1071,7 @@ class VaultViewModel(
             runCatching { container.vaultRepository.restoreItems(idsSnapshot) }
                 .onSuccess { count ->
                     _statusMessage.value = "Restored $count ${if (count == 1) "item" else "items"} to vault."
+                    triggerAutoBackup()
                 }
                 .onFailure { _statusMessage.value = it.localizedMessage ?: "Failed to restore items." }
         }
@@ -859,7 +1081,10 @@ class VaultViewModel(
         recordActivity()
         viewModelScope.launch {
             runCatching { container.vaultRepository.permanentlyDeleteItem(id) }
-                .onSuccess { _statusMessage.value = "Item permanently deleted." }
+                .onSuccess {
+                    _statusMessage.value = "Item permanently deleted."
+                    triggerAutoBackup()
+                }
                 .onFailure { _statusMessage.value = it.localizedMessage ?: "Failed to delete item." }
         }
     }
@@ -872,6 +1097,7 @@ class VaultViewModel(
             runCatching { container.vaultRepository.permanentlyDeleteItems(idsSnapshot) }
                 .onSuccess { count ->
                     _statusMessage.value = "Permanently deleted $count ${if (count == 1) "item" else "items"}."
+                    triggerAutoBackup()
                 }
                 .onFailure { _statusMessage.value = it.localizedMessage ?: "Failed to delete items." }
         }
@@ -881,7 +1107,10 @@ class VaultViewModel(
         recordActivity()
         viewModelScope.launch {
             runCatching { container.vaultRepository.emptyTrash() }
-                .onSuccess { _statusMessage.value = "Trash emptied." }
+                .onSuccess {
+                    _statusMessage.value = "Trash emptied."
+                    triggerAutoBackup()
+                }
                 .onFailure { _statusMessage.value = it.localizedMessage ?: "Failed to empty Trash." }
         }
     }
@@ -932,8 +1161,17 @@ class VaultViewModel(
                     return@launch
                 }
                 val items = container.vaultRepository.getAllDecryptedItems()
+                val appBindings = container.preferencesStore.getLinkedAppBindings()
+                val webBindings = container.preferencesStore.getLinkedWebBindings()
+                val folders = container.preferencesStore.getCustomAuthFoldersOnce()
                 val encryptedBytes = withContext(Dispatchers.Default) {
-                    BackupPackageManager.createEncryptedBackup(items, masterPassword.toCharArray())
+                    BackupPackageManager.createEncryptedBackup(
+                        items = items,
+                        masterPassword = masterPassword.toCharArray(),
+                        linkedAppBindings = appBindings,
+                        linkedWebBindings = webBindings,
+                        customAuthFolders = folders
+                    )
                 }
                 withContext(Dispatchers.IO) {
                     appContext.contentResolver.openOutputStream(uri)?.use { out ->
@@ -943,6 +1181,68 @@ class VaultViewModel(
                 _statusMessage.value = "Backup complete • Exported ${items.size} items locally."
             } catch (e: Exception) {
                 _statusMessage.value = e.localizedMessage ?: "Export failed."
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun exportPortableCsvToUri(
+        uri: Uri,
+        masterPassword: String,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        _isBusy.value = true
+        viewModelScope.launch {
+            try {
+                val verified = container.vaultRepository.verifyMasterPassword(masterPassword.toCharArray())
+                if (!verified) {
+                    onResult(false, "Incorrect Master Password.")
+                    return@launch
+                }
+                val items = container.vaultRepository.getAllDecryptedItems()
+                val csvBytes = withContext(Dispatchers.Default) {
+                    VaultPortableExporter.exportCsvBytes(items)
+                }
+                withContext(Dispatchers.IO) {
+                    appContext.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(csvBytes)
+                    } ?: throw IllegalStateException("Cannot open selected destination")
+                }
+                onResult(true, "Exported ${items.size} items to CSV. Delete the plain-text file when done.")
+            } catch (e: Exception) {
+                onResult(false, e.localizedMessage ?: "CSV export failed.")
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun exportPortableJsonToUri(
+        uri: Uri,
+        masterPassword: String,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        _isBusy.value = true
+        viewModelScope.launch {
+            try {
+                val verified = container.vaultRepository.verifyMasterPassword(masterPassword.toCharArray())
+                if (!verified) {
+                    onResult(false, "Incorrect Master Password.")
+                    return@launch
+                }
+                val items = container.vaultRepository.getAllDecryptedItems()
+                val jsonBytes = withContext(Dispatchers.Default) {
+                    VaultPortableExporter.exportJsonBytes(items)
+                }
+                withContext(Dispatchers.IO) {
+                    appContext.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(jsonBytes)
+                    } ?: throw IllegalStateException("Cannot open selected destination")
+                }
+                onResult(true, "Exported ${items.size} items to JSON. Delete the plain-text file when done.")
+            } catch (e: Exception) {
+                onResult(false, e.localizedMessage ?: "JSON export failed.")
             } finally {
                 _isBusy.value = false
             }
@@ -1038,6 +1338,12 @@ class VaultViewModel(
                     masterPassword = pwChars,
                     items = preview.items
                 )
+                container.preferencesStore.restoreBackupMetadata(
+                    appBindings = preview.linkedAppBindings,
+                    webBindings = preview.linkedWebBindings,
+                    folders = preview.customAuthFolders,
+                    replaceExisting = true
+                )
                 registerImportedAuthFolders(preview.items)
                 container.preferencesStore.updateLastRestoreInfo(
                     timestamp = System.currentTimeMillis(),
@@ -1070,6 +1376,12 @@ class VaultViewModel(
                         updateIfNewerById = true
                     )
                     recordActivity()
+                    container.preferencesStore.restoreBackupMetadata(
+                        appBindings = preview.linkedAppBindings,
+                        webBindings = preview.linkedWebBindings,
+                        folders = preview.customAuthFolders,
+                        replaceExisting = false
+                    )
                     registerImportedAuthFolders(preview.items)
                     container.preferencesStore.updateLastRestoreInfo(
                         timestamp = System.currentTimeMillis(),
@@ -1082,8 +1394,15 @@ class VaultViewModel(
                         if (result.skippedCount > 0) append(", skipped ${result.skippedCount} duplicate(s)")
                         append(".")
                     }
+                    triggerAutoBackup()
                 } else {
                     container.vaultRepository.replaceAllItems(preview.items)
+                    container.preferencesStore.restoreBackupMetadata(
+                        appBindings = preview.linkedAppBindings,
+                        webBindings = preview.linkedWebBindings,
+                        folders = preview.customAuthFolders,
+                        replaceExisting = true
+                    )
                     registerImportedAuthFolders(preview.items)
                     container.preferencesStore.updateLastRestoreInfo(
                         timestamp = System.currentTimeMillis(),
@@ -1091,6 +1410,7 @@ class VaultViewModel(
                     )
                     _pendingRestore.value = null
                     _statusMessage.value = "Restore complete • ${preview.items.size} items restored to your vault."
+                    triggerAutoBackup()
                 }
             } catch (e: Exception) {
                 _statusMessage.value = e.localizedMessage ?: "Restore failed."
@@ -1198,6 +1518,9 @@ class VaultViewModel(
                             if (preview.apiKeyCount > 0) add("${preview.apiKeyCount} API key(s)")
                             if (preview.recoveryCount > 0) add("${preview.recoveryCount} recovery")
                             if (preview.personalInfoCount > 0) add("${preview.personalInfoCount} personal")
+                            if (preview.cardCount > 0) add("${preview.cardCount} card(s)")
+                            if (preview.cryptoCount > 0) add("${preview.cryptoCount} wallet(s)")
+                            if (preview.licenseCount > 0) add("${preview.licenseCount} license(s)")
                         }
                         if (summaryParts.isNotEmpty()) {
                             append(" (")
@@ -1206,6 +1529,7 @@ class VaultViewModel(
                         }
                         if (result.skippedCount > 0) append(", skipped ${result.skippedCount} duplicate(s)")
                         append(".")
+                        triggerAutoBackup()
                     } else {
                         append("No new items added")
                         if (result.skippedCount > 0) {
@@ -1361,8 +1685,17 @@ class VaultViewModel(
                     return@launch
                 }
                 val items = container.vaultRepository.getAllDecryptedItems()
+                val appBindings = container.preferencesStore.getLinkedAppBindings()
+                val webBindings = container.preferencesStore.getLinkedWebBindings()
+                val folders = container.preferencesStore.getCustomAuthFoldersOnce()
                 val encryptedBytes = withContext(Dispatchers.Default) {
-                    BackupPackageManager.createEncryptedBackup(items, masterPassword.toCharArray())
+                    BackupPackageManager.createEncryptedBackup(
+                        items = items,
+                        masterPassword = masterPassword.toCharArray(),
+                        linkedAppBindings = appBindings,
+                        linkedWebBindings = webBindings,
+                        customAuthFolders = folders
+                    )
                 }
                 val envelope = BackupPackageManager.validateEnvelopeFormat(encryptedBytes)
                 container.driveBackupClient.stagePendingEncryptedBackup(encryptedBytes)

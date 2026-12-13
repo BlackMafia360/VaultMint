@@ -50,6 +50,9 @@ interface VaultItemDao {
     @Query("DELETE FROM vault_items WHERE deleted_at IS NOT NULL")
     suspend fun emptyTrash()
 
+    @Query("DELETE FROM vault_items WHERE deleted_at IS NOT NULL AND deleted_at < :cutoffMillis")
+    suspend fun purgeDeletedBefore(cutoffMillis: Long): Int
+
     @Query("DELETE FROM vault_items WHERE id = :id")
     suspend fun deleteById(id: String)
 

@@ -79,4 +79,15 @@
     <string name="settings_backup">Backup &amp; Portability</string>
     <string name="settings_autofill">Android Autofill</string>
     <string name="settings_about">About &amp; Privacy</string>
+
+    <!-- Passkeys, Quick Tile & New Features -->
+    <string name="credential_provider_label">VaultMint Passkeys &amp; Passwords</string>
+    <string name="credential_provider_subtitle">Offline FIDO2 passkeys and encrypted logins</string>
+    <string name="qs_tile_lock_label">Lock VaultMint</string>
+    <string name="category_bank_cards">Bank Cards</string>
+    <string name="category_crypto_wallets">Crypto Wallets</string>
+    <string name="category_software_licenses">Licenses</string>
+    <string name="category_passkeys">Passkeys</string>
+    <string name="security_audit_title">Security Audit</string>
+    <string name="unlock_pin_action">Unlock with Quick PIN</string>
 </resources>

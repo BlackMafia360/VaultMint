@@ -50,6 +50,7 @@ import com.example.VaultMintContainer
 import com.example.VaultViewModel
 import com.example.core.security.VaultLockState
 import com.example.data.models.VaultCategory
+import com.example.features.audit.SecurityAuditScreen
 import com.example.features.authenticator.AuthenticatorScreen
 import com.example.features.authenticator.QrScannerScreen
 import com.example.features.autofill.LinkedAutofillScreen
@@ -98,6 +99,9 @@ object TrashRoute
 
 @Serializable
 object LinkedAutofillRoute
+
+@Serializable
+object SecurityAuditRoute
 
 private data class TopLevelTab<T : Any>(
     val route: T,
@@ -165,7 +169,9 @@ fun VaultMintAppRoot(
                 isBusy = isBusy,
                 errorMessage = authError,
                 screenshotProtectionEnabled = securityPrefs.screenshotProtectionEnabled,
+                quickPinEnabled = securityPrefs.quickPinEnabled,
                 onUnlockMasterPassword = viewModel::unlockWithMasterPassword,
+                onUnlockQuickPin = viewModel::unlockWithQuickPin,
                 onLoadBiometricCryptoObject = viewModel::getBiometricUnlockCryptoObject,
                 onBiometricAuthenticated = viewModel::unlockWithBiometricCipher
             )
@@ -333,6 +339,7 @@ private fun UnlockedVaultShell(
                             onOpenGenerator = { navController.navigate(PasswordGeneratorRoute) },
                             onOpenQrScanner = { navController.navigate(QrScannerRoute) },
                             onOpenBackupSettings = { navigateTopLevel(SettingsRoute) },
+                            onOpenSecurityAudit = { navController.navigate(SecurityAuditRoute) },
                             onRecommendationClick = { target ->
                                 when (target) {
                                     SecurityRecommendationTarget.SETTINGS -> navigateTopLevel(SettingsRoute)
@@ -367,7 +374,8 @@ private fun UnlockedVaultShell(
                             onToggleItemFavorite = viewModel::toggleFavorite,
                             onDeleteItems = viewModel::deleteItems,
                             onOpenItem = { id -> navController.navigate(ItemDetailRoute(id)) },
-                            onOpenTrash = { navController.navigate(TrashRoute) }
+                            onOpenTrash = { navController.navigate(TrashRoute) },
+                            onOpenSecurityAudit = { navController.navigate(SecurityAuditRoute) }
                         )
                     }
 
@@ -453,6 +461,13 @@ private fun UnlockedVaultShell(
                             onApproveInstalledBrowsers = viewModel::trustAllInstalledBrowsers,
                             verifyMasterPassword = viewModel::verifyMasterPassword,
                             getRemainingLockoutMillis = viewModel::getRemainingUnlockLockoutMillis,
+                            onEnableQuickPin = viewModel::enableQuickPin,
+                            onDisableQuickPin = viewModel::disableQuickPin,
+                            onSetAutoCopy2faOnAutofill = viewModel::setAutoCopy2faOnAutofill,
+                            isAutoBackupKeyConfigured = viewModel::isAutoBackupKeyConfigured,
+                            onToggleAutoBackup = viewModel::toggleAutoBackup,
+                            onExportPortableCsvToUri = viewModel::exportPortableCsvToUri,
+                            onExportPortableJsonToUri = viewModel::exportPortableJsonToUri,
                             onOpenTrash = { navController.navigate(TrashRoute) },
                             onOpenLinkedAutofill = { navController.navigate(LinkedAutofillRoute) },
                             onShowMessage = viewModel::showMessage
@@ -504,6 +519,8 @@ private fun UnlockedVaultShell(
                             getRemainingLockoutMillis = viewModel::getRemainingUnlockLockoutMillis,
                             onToggleFavorite = viewModel::toggleFavorite,
                             onToggleRecoveryCodeUsed = viewModel::toggleRecoveryCodeUsed,
+                            onRestoreHistoricalPassword = viewModel::restoreHistoricalPassword,
+                            onShowMessage = viewModel::showMessage,
                             onCopySecret = viewModel::copySecret,
                             onEdit = { id ->
                                 navController.navigate(ItemEditorRoute(itemId = id, preAuthenticated = true))
@@ -571,6 +588,22 @@ private fun UnlockedVaultShell(
                             onBeginExternalFlow = viewModel::beginExternalSystemFlow,
                             onEndExternalFlow = viewModel::endExternalSystemFlow,
                             onQrScanned = viewModel::addAuthenticatorFromUri,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<SecurityAuditRoute> {
+                        val report by viewModel.securityAuditReport.collectAsStateWithLifecycle()
+                        val isCheckingBreaches by viewModel.isCheckingBreaches.collectAsStateWithLifecycle()
+                        val lastBreachCheckMillis by viewModel.lastBreachCheckMillis.collectAsStateWithLifecycle()
+                        val breachCheckError by viewModel.breachCheckError.collectAsStateWithLifecycle()
+                        SecurityAuditScreen(
+                            report = report,
+                            isCheckingBreaches = isCheckingBreaches,
+                            lastBreachCheckMillis = lastBreachCheckMillis,
+                            breachCheckError = breachCheckError,
+                            onRunBreachCheck = viewModel::runBreachCheck,
+                            onItemClick = { id -> navController.navigate(ItemDetailRoute(id)) },
                             onBack = { navController.popBackStack() }
                         )
                     }

@@ -49,9 +49,13 @@ mlkitBarcode = "17.3.0"
 playServicesAuth = "21.3.0"
 kotlinxSerializationJson = "1.8.0"
 lifecycleProcess = "2.8.7"
+androidxAutofill = "1.1.0"
+zxingCore = "3.5.3"
 
 
 [libraries]
+androidx-autofill = { group = "androidx.autofill", name = "autofill", version.ref = "androidxAutofill" }
+zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxingCore" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "junitVersion" }

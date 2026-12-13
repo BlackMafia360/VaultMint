@@ -16,10 +16,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.CreditCard
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Password
@@ -28,6 +31,7 @@ import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material.icons.outlined.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -68,6 +72,10 @@ import java.util.Date
 fun VaultCategory.icon(): ImageVector = when (this) {
     VaultCategory.PASSWORD -> Icons.Outlined.Password
     VaultCategory.AUTHENTICATOR -> Icons.Outlined.VerifiedUser
+    VaultCategory.PASSKEY -> Icons.Outlined.Fingerprint
+    VaultCategory.BANK_CARD -> Icons.Outlined.CreditCard
+    VaultCategory.CRYPTO_WALLET -> Icons.Outlined.AccountBalanceWallet
+    VaultCategory.SOFTWARE_LICENSE -> Icons.Outlined.WorkspacePremium
     VaultCategory.RECOVERY_CODES -> Icons.Outlined.Restore
     VaultCategory.API_KEY -> Icons.Outlined.Key
     VaultCategory.SECURE_NOTE -> Icons.Outlined.Description
@@ -79,6 +87,10 @@ fun VaultCategory.icon(): ImageVector = when (this) {
 fun VaultCategory.accentColor(): Color = when (this) {
     VaultCategory.PASSWORD -> MaterialTheme.colorScheme.primary
     VaultCategory.AUTHENTICATOR -> MaterialTheme.colorScheme.secondary
+    VaultCategory.PASSKEY -> MaterialTheme.colorScheme.primary
+    VaultCategory.BANK_CARD -> MaterialTheme.colorScheme.tertiary
+    VaultCategory.CRYPTO_WALLET -> MaterialTheme.colorScheme.secondary
+    VaultCategory.SOFTWARE_LICENSE -> MaterialTheme.colorScheme.primary
     VaultCategory.RECOVERY_CODES -> MaterialTheme.colorScheme.tertiary
     VaultCategory.API_KEY -> MaterialTheme.colorScheme.primary
     VaultCategory.SECURE_NOTE -> MaterialTheme.colorScheme.secondary
@@ -452,6 +464,24 @@ fun CsvImportConfirmationDialog(
                         if (preview.personalInfoCount > 0) {
                             Text(
                                 "• ${preview.personalInfoCount} Personal info entry(s) → Vault → Personal",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        if (preview.cardCount > 0) {
+                            Text(
+                                "• ${preview.cardCount} Bank card(s) → Vault → Cards",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        if (preview.cryptoCount > 0) {
+                            Text(
+                                "• ${preview.cryptoCount} Crypto wallet(s) → Vault → Crypto",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        if (preview.licenseCount > 0) {
+                            Text(
+                                "• ${preview.licenseCount} Software license(s) → Vault → Licenses",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }

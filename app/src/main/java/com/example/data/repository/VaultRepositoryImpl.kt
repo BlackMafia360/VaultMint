@@ -6,6 +6,7 @@ import androidx.room.withTransaction
 import org.bouncycastle.util.encoders.Base64
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import com.example.core.biometric.KeystoreBiometricManager
+import com.example.core.backup.BackupPackageManager
 import com.example.core.crypto.Argon2KdfParams
 import com.example.core.crypto.EncryptedBlob
 import com.example.core.crypto.VaultCryptoEngine
@@ -16,6 +17,7 @@ import com.example.core.security.VaultSessionManager
 import com.example.data.local.VaultPreferencesStore
 import com.example.data.models.DecryptedVaultItem
 import com.example.data.models.MergeImportResult
+import com.example.data.models.PasswordHistoryEntry
 import com.example.data.models.VaultCategory
 import com.example.data.models.VaultItemSummary
 import com.example.data.models.VaultSecretPayload
@@ -55,7 +57,10 @@ class VaultRepositoryImpl(
     private val wallTimeProvider: () -> Long = { System.currentTimeMillis() }
 ) : VaultRepository {
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
     private val dbMutex = Mutex()
     private val authAttemptMutex = Mutex()
     private val closeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -230,7 +235,10 @@ class VaultRepositoryImpl(
                 dbKey = VaultCryptoEngine.decryptAesGcm(wrappedDbKey, dek, DB_KEY_AAD)
                 withContext(Dispatchers.IO) {
                     openDatabase(dbKey)
-                    activeDatabase?.vaultItemDao()?.countAll()
+                    activeDatabase?.let { db ->
+                        db.vaultItemDao().countAll()
+                        purgeExpiredTrashInternal(db)
+                    }
                     preferencesStore.updateBootCount(biometricManager.currentBootCount())
                     preferencesStore.resetFailedUnlockState()
                 }
@@ -301,8 +309,23 @@ class VaultRepositoryImpl(
             val newParams = VaultCryptoEngine.createKdfParams()
             val newWrappedDek = VaultCryptoEngine.wrapKeyWithMasterPassword(dek, newPassword, newParams)
             val bootCount = biometricManager.currentBootCount()
+            var newBackupParams: Argon2KdfParams? = null
+            var newWrappedBackupKey: EncryptedBlob? = null
+            if (meta.wrappedBackupKey != null) {
+                val backupParams = VaultCryptoEngine.createKdfParams()
+                val backupKey = VaultCryptoEngine.deriveKeyArgon2id(newPassword, backupParams)
+                try {
+                    newBackupParams = backupParams
+                    newWrappedBackupKey = VaultCryptoEngine.encryptAesGcm(backupKey, dek, BACKUP_KEY_AAD)
+                } finally {
+                    VaultCryptoEngine.zeroize(backupKey)
+                }
+            }
             withContext(Dispatchers.IO) {
                 preferencesStore.updateMasterPasswordWrapping(newParams, newWrappedDek, bootCount)
+                if (newBackupParams != null && newWrappedBackupKey != null) {
+                    preferencesStore.saveWrappedBackupKey(newBackupParams, newWrappedBackupKey)
+                }
                 preferencesStore.resetFailedUnlockState()
             }
             true
@@ -337,7 +360,10 @@ class VaultRepositoryImpl(
             dek = biometricManager.decryptDekWithAuthenticatedCipher(bioWrapped, cipher)
             dbKey = VaultCryptoEngine.decryptAesGcm(wrappedDbKey, dek, DB_KEY_AAD)
             openDatabase(dbKey)
-            activeDatabase?.vaultItemDao()?.countAll()
+            activeDatabase?.let { db ->
+                db.vaultItemDao().countAll()
+                purgeExpiredTrashInternal(db)
+            }
             sessionManager.openSession(dek, dbKey)
             true
         } catch (_: Exception) {
@@ -351,6 +377,150 @@ class VaultRepositoryImpl(
     override suspend fun disableBiometric() = withContext(Dispatchers.IO) {
         biometricManager.deleteKeyIfExists()
         preferencesStore.clearBiometricEnrollment()
+    }
+
+    override suspend fun isQuickPinEnabled(): Boolean = withContext(Dispatchers.IO) {
+        val meta = preferencesStore.getCryptoMetadata()
+        meta.quickPinEnabled && meta.quickPinKdfParams != null && meta.quickPinWrappedDek != null
+    }
+
+    override suspend fun enableQuickPin(pin: CharArray) = withContext(Dispatchers.Default) {
+        try {
+            require(pin.size in 4..8 && pin.all { it.isDigit() }) {
+                "Quick PIN must be 4 to 8 digits"
+            }
+            val pinParams = VaultCryptoEngine.createKdfParams()
+            val wrappedDek = sessionManager.withDek { dek ->
+                VaultCryptoEngine.wrapKeyWithMasterPassword(dek, pin, pinParams, PIN_DEK_AAD)
+            }
+            withContext(Dispatchers.IO) {
+                preferencesStore.saveQuickPin(pinParams, wrappedDek)
+            }
+        } finally {
+            VaultCryptoEngine.zeroizeChars(pin)
+        }
+    }
+
+    override suspend fun unlockWithQuickPin(pin: CharArray): Boolean = withContext(Dispatchers.Default) {
+        if (requiresPostRebootMasterPassword()) {
+            VaultCryptoEngine.zeroizeChars(pin)
+            return@withContext false
+        }
+        val meta = withContext(Dispatchers.IO) { preferencesStore.getCryptoMetadata() }
+        val pinParams = meta.quickPinKdfParams
+        val pinWrappedDek = meta.quickPinWrappedDek
+        val wrappedDbKey = meta.wrappedDbKey
+
+        var dek: ByteArray? = null
+        var dbKey: ByteArray? = null
+        return@withContext try {
+            if (!meta.quickPinEnabled || pinParams == null || pinWrappedDek == null || wrappedDbKey == null) {
+                return@withContext false
+            }
+            if (getRemainingUnlockLockoutMillis() > 0L) {
+                return@withContext false
+            }
+            dek = VaultCryptoEngine.unwrapKeyWithMasterPassword(pinWrappedDek, pin, pinParams, PIN_DEK_AAD)
+            dbKey = VaultCryptoEngine.decryptAesGcm(wrappedDbKey, dek, DB_KEY_AAD)
+            withContext(Dispatchers.IO) {
+                openDatabase(dbKey)
+                activeDatabase?.let { db ->
+                    db.vaultItemDao().countAll()
+                    purgeExpiredTrashInternal(db)
+                }
+                preferencesStore.resetFailedUnlockState()
+            }
+            sessionManager.openSession(dek, dbKey)
+            true
+        } catch (_: Exception) {
+            withContext(Dispatchers.IO) {
+                closeDatabaseLocked()
+                recordFailedUnlockAttempt()
+                val attempts = preferencesStore.getFailedUnlockState().failedAttempts
+                if (attempts >= MAX_PIN_ATTEMPTS) {
+                    preferencesStore.clearQuickPin()
+                }
+            }
+            false
+        } finally {
+            VaultCryptoEngine.zeroize(dek, dbKey)
+            VaultCryptoEngine.zeroizeChars(pin)
+        }
+    }
+
+    override suspend fun disableQuickPin() = withContext(Dispatchers.IO) {
+        preferencesStore.clearQuickPin()
+    }
+
+    override suspend fun isAutoBackupKeyConfigured(): Boolean = withContext(Dispatchers.IO) {
+        val meta = preferencesStore.getCryptoMetadata()
+        meta.backupKdfParams != null && meta.wrappedBackupKey != null
+    }
+
+    override suspend fun configureAutoBackupKey(masterPassword: CharArray): Boolean =
+        withContext(Dispatchers.Default) {
+            val meta = withContext(Dispatchers.IO) { preferencesStore.getCryptoMetadata() }
+            val currentParams = meta.kdfParams
+            val wrappedDek = meta.wrappedDek
+            var verifiedDek: ByteArray? = null
+            var backupKey: ByteArray? = null
+            return@withContext try {
+                if (currentParams == null || wrappedDek == null || !sessionManager.isUnlocked()) {
+                    return@withContext false
+                }
+                if (getRemainingUnlockLockoutMillis() > 0L) {
+                    return@withContext false
+                }
+                verifiedDek = VaultCryptoEngine.unwrapKeyWithMasterPassword(wrappedDek, masterPassword, currentParams)
+                val backupParams = VaultCryptoEngine.createKdfParams()
+                backupKey = VaultCryptoEngine.deriveKeyArgon2id(masterPassword, backupParams)
+                val wrappedBackupKey = sessionManager.withDek { sessionDek ->
+                    VaultCryptoEngine.encryptAesGcm(backupKey, sessionDek, BACKUP_KEY_AAD)
+                }
+                withContext(Dispatchers.IO) {
+                    preferencesStore.saveWrappedBackupKey(backupParams, wrappedBackupKey)
+                    preferencesStore.resetFailedUnlockState()
+                }
+                true
+            } catch (_: Exception) {
+                withContext(Dispatchers.IO) {
+                    recordFailedUnlockAttempt()
+                }
+                false
+            } finally {
+                VaultCryptoEngine.zeroize(verifiedDek, backupKey)
+                VaultCryptoEngine.zeroizeChars(masterPassword)
+            }
+        }
+
+    override suspend fun createAutoBackupPackageBytes(
+        linkedAppBindings: Map<String, Set<String>>,
+        linkedWebBindings: Map<String, Set<String>>,
+        customAuthFolders: Set<String>
+    ): ByteArray? = withContext(Dispatchers.Default) {
+        if (!sessionManager.isUnlocked()) return@withContext null
+        val meta = withContext(Dispatchers.IO) { preferencesStore.getCryptoMetadata() }
+        val backupParams = meta.backupKdfParams ?: return@withContext null
+        val wrappedBackupKey = meta.wrappedBackupKey ?: return@withContext null
+        val items = getAllDecryptedItems()
+        var backupKey: ByteArray? = null
+        return@withContext try {
+            backupKey = sessionManager.withDek { dek ->
+                VaultCryptoEngine.decryptAesGcm(wrappedBackupKey, dek, BACKUP_KEY_AAD)
+            }
+            BackupPackageManager.createEncryptedBackupWithDerivedKey(
+                items = items,
+                derivedKey = backupKey,
+                kdfParams = backupParams,
+                linkedAppBindings = linkedAppBindings,
+                linkedWebBindings = linkedWebBindings,
+                customAuthFolders = customAuthFolders
+            )
+        } catch (_: Exception) {
+            null
+        } finally {
+            VaultCryptoEngine.zeroize(backupKey)
+        }
     }
 
     override fun lockVault() {
@@ -492,12 +662,59 @@ class VaultRepositoryImpl(
     ): String = withContext(Dispatchers.IO) {
         dbMutex.withLock {
             val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
-            val now = System.currentTimeMillis()
+            val now = wallTimeProvider()
             val itemId = id ?: UUID.randomUUID().toString()
-            val existingCreatedAt = if (id != null) db.vaultItemDao().getById(id)?.createdAt ?: now else now
+            val existingEntity = if (id != null) db.vaultItemDao().getById(id) else null
+            val existingCreatedAt = existingEntity?.createdAt ?: now
+
+            val normalizedPayload: VaultSecretPayload = if (payload is VaultSecretPayload.PasswordAccount) {
+                val existingPasswordPayload = existingEntity?.let {
+                    runCatching { decryptEntity(it).payload as? VaultSecretPayload.PasswordAccount }.getOrNull()
+                }
+                if (existingPasswordPayload != null) {
+                    val passwordChanged = existingPasswordPayload.password != payload.password
+                    if (passwordChanged) {
+                        val updatedHistory = if (existingPasswordPayload.password.isNotEmpty()) {
+                            val newEntry = PasswordHistoryEntry(
+                                password = existingPasswordPayload.password,
+                                changedAtMillis = now
+                            )
+                            val base = payload.passwordHistory.ifEmpty { existingPasswordPayload.passwordHistory }
+                            (listOf(newEntry) + base.filterNot { it.password == newEntry.password })
+                                .take(MAX_PASSWORD_HISTORY)
+                        } else {
+                            payload.passwordHistory.ifEmpty { existingPasswordPayload.passwordHistory }
+                        }
+                        payload.copy(
+                            passwordUpdatedAt = now,
+                            passwordHistory = updatedHistory
+                        )
+                    } else {
+                        val preservedUpdatedAt = payload.passwordUpdatedAt.takeIf { it > 0L }
+                            ?: existingPasswordPayload.passwordUpdatedAt.takeIf { it > 0L }
+                            ?: existingCreatedAt
+                        val preservedHistory = if (payload.passwordHistory.isNotEmpty()) {
+                            payload.passwordHistory
+                        } else {
+                            existingPasswordPayload.passwordHistory
+                        }
+                        payload.copy(
+                            passwordUpdatedAt = preservedUpdatedAt,
+                            passwordHistory = preservedHistory
+                        )
+                    }
+                } else {
+                    payload.copy(
+                        passwordUpdatedAt = payload.passwordUpdatedAt.takeIf { it > 0L } ?: now
+                    )
+                }
+            } else {
+                payload
+            }
+
             val entity = encryptToEntity(
                 id = itemId,
-                payload = payload,
+                payload = normalizedPayload,
                 isFavorite = isFavorite,
                 createdAt = existingCreatedAt,
                 updatedAt = now
@@ -546,14 +763,14 @@ class VaultRepositoryImpl(
     override suspend fun toggleFavorite(id: String, isFavorite: Boolean) = withContext(Dispatchers.IO) {
         dbMutex.withLock {
             val db = activeDatabase ?: return@withLock
-            db.vaultItemDao().updateFavorite(id, isFavorite, System.currentTimeMillis())
+            db.vaultItemDao().updateFavorite(id, isFavorite, wallTimeProvider())
         }
     }
 
     override suspend fun deleteItem(id: String) = withContext(Dispatchers.IO) {
         dbMutex.withLock {
             val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
-            db.vaultItemDao().softDeleteById(id, System.currentTimeMillis())
+            db.vaultItemDao().softDeleteById(id, wallTimeProvider())
         }
     }
 
@@ -561,7 +778,7 @@ class VaultRepositoryImpl(
         if (ids.isEmpty()) return@withContext 0
         dbMutex.withLock {
             val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
-            val now = System.currentTimeMillis()
+            val now = wallTimeProvider()
             val cleanIds = ids.toList()
             db.withTransaction {
                 cleanIds.chunked(500).forEach { batch ->
@@ -575,7 +792,7 @@ class VaultRepositoryImpl(
     override suspend fun restoreItem(id: String) = withContext(Dispatchers.IO) {
         dbMutex.withLock {
             val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
-            db.vaultItemDao().restoreById(id, System.currentTimeMillis())
+            db.vaultItemDao().restoreById(id, wallTimeProvider())
         }
     }
 
@@ -583,7 +800,7 @@ class VaultRepositoryImpl(
         if (ids.isEmpty()) return@withContext 0
         dbMutex.withLock {
             val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
-            val now = System.currentTimeMillis()
+            val now = wallTimeProvider()
             val cleanIds = ids.toList()
             db.withTransaction {
                 cleanIds.chunked(500).forEach { batch ->
@@ -620,6 +837,21 @@ class VaultRepositoryImpl(
             val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
             db.vaultItemDao().emptyTrash()
         }
+    }
+
+    override suspend fun purgeExpiredTrash(maxAgeMillis: Long): Int = withContext(Dispatchers.IO) {
+        dbMutex.withLock {
+            val db = activeDatabase ?: return@withLock 0
+            purgeExpiredTrashInternal(db, maxAgeMillis)
+        }
+    }
+
+    private suspend fun purgeExpiredTrashInternal(
+        db: VaultRoomDatabase,
+        maxAgeMillis: Long = VaultRepository.DEFAULT_TRASH_RETENTION_MILLIS
+    ): Int {
+        val cutoff = (wallTimeProvider() - maxAgeMillis).coerceAtLeast(0L)
+        return runCatching { db.vaultItemDao().purgeDeletedBefore(cutoff) }.getOrDefault(0)
     }
 
     override suspend fun replaceAllItems(items: List<DecryptedVaultItem>) = withContext(Dispatchers.IO) {
@@ -730,6 +962,18 @@ class VaultRepositoryImpl(
         is VaultSecretPayload.AuthenticatorAccount -> {
             val cleanSecret = p.secretBase32.trim().replace(" ", "").replace("-", "").uppercase()
             "TOTP|${p.issuer.trim().lowercase()}|${p.accountName.trim().lowercase()}|$cleanSecret"
+        }
+        is VaultSecretPayload.PasskeyCredential -> {
+            "PASSKEY|${p.relyingPartyId.trim().lowercase()}|${p.credentialIdBase64}"
+        }
+        is VaultSecretPayload.BankCard -> {
+            "CARD|${p.cardName.trim().lowercase()}|${p.cardNumber.filter { it.isDigit() }}"
+        }
+        is VaultSecretPayload.CryptoWallet -> {
+            "CRYPTO|${p.walletName.trim().lowercase()}|${p.network.trim().lowercase()}|${p.publicAddress.trim().lowercase()}|${p.seedPhrase.trim()}"
+        }
+        is VaultSecretPayload.SoftwareLicense -> {
+            "LIC|${p.productName.trim().lowercase()}|${p.licenseKey.trim()}"
         }
         is VaultSecretPayload.SecureNote -> {
             "NOTE|${p.title.trim().lowercase()}|${p.content.trim()}"
@@ -848,7 +1092,11 @@ class VaultRepositoryImpl(
 
     companion object {
         private val DB_KEY_AAD = "vaultmint-dbkey-v1".toByteArray(StandardCharsets.UTF_8)
+        private val PIN_DEK_AAD = "vaultmint-quickpin-v1".toByteArray(StandardCharsets.UTF_8)
+        private val BACKUP_KEY_AAD = "vaultmint-autobackup-key-v1".toByteArray(StandardCharsets.UTF_8)
         private const val MAX_LOCKOUT_MS = 300_000L
+        private const val MAX_PIN_ATTEMPTS = 10
+        private const val MAX_PASSWORD_HISTORY = 10
 
         internal fun lockoutDurationForAttempts(failedAttempts: Int): Long = when {
             failedAttempts <= 3 -> 0L

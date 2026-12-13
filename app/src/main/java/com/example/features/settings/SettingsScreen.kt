@@ -40,6 +40,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LockReset
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Password
+import androidx.compose.material.icons.outlined.Pin
 import androidx.compose.material.icons.outlined.PrivacyTip
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.UploadFile
@@ -150,6 +151,13 @@ fun SettingsScreen(
     onApproveInstalledBrowsers: ((List<InstalledBrowserCertInfo>) -> Unit)? = null,
     verifyMasterPassword: suspend (String) -> Boolean = { false },
     getRemainingLockoutMillis: suspend () -> Long = { 0L },
+    onEnableQuickPin: (String) -> Unit = {},
+    onDisableQuickPin: () -> Unit = {},
+    onSetAutoCopy2faOnAutofill: (Boolean) -> Unit = {},
+    isAutoBackupKeyConfigured: suspend () -> Boolean = { false },
+    onToggleAutoBackup: (Boolean, String?) -> Unit = { _, _ -> },
+    onExportPortableCsvToUri: (Uri, String, (Boolean, String) -> Unit) -> Unit = { _, _, _ -> },
+    onExportPortableJsonToUri: (Uri, String, (Boolean, String) -> Unit) -> Unit = { _, _, _ -> },
     onOpenTrash: () -> Unit = {},
     onOpenLinkedAutofill: () -> Unit = {},
     autofillEnabledOverride: Boolean? = null,
@@ -159,6 +167,12 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
 
     var showChangePasswordDialog by remember { mutableStateOf(false) }
+    var showQuickPinSetupDialog by remember { mutableStateOf(false) }
+    var showAutoBackupPasswordPrompt by remember { mutableStateOf(false) }
+    var autoBackupPasswordError by remember { mutableStateOf<String?>(null) }
+    var pendingCsvExportUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingJsonExportUri by remember { mutableStateOf<Uri?>(null) }
+    var portableExportError by remember { mutableStateOf<String?>(null) }
     var showLicensesDialog by remember { mutableStateOf(false) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
     var showBackupVersionsDialog by remember { mutableStateOf(false) }
@@ -284,6 +298,26 @@ fun SettingsScreen(
         }
     }
 
+    val createCsvExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        onEndExternalFlow()
+        if (uri != null) {
+            portableExportError = null
+            pendingCsvExportUri = uri
+        }
+    }
+
+    val createJsonExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        onEndExternalFlow()
+        if (uri != null) {
+            portableExportError = null
+            pendingJsonExportUri = uri
+        }
+    }
+
     val driveConsentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
@@ -305,6 +339,85 @@ fun SettingsScreen(
             onConfirm = { pw ->
                 pendingExportUri = null
                 onExportBackupToUri(targetUri, pw)
+            }
+        )
+    }
+
+    if (showQuickPinSetupDialog) {
+        QuickPinSetupDialog(
+            isUpdatingExisting = prefs.quickPinEnabled,
+            onDismiss = { showQuickPinSetupDialog = false },
+            onConfirmPin = { newPin ->
+                showQuickPinSetupDialog = false
+                onEnableQuickPin(newPin)
+            }
+        )
+    }
+
+    if (showAutoBackupPasswordPrompt) {
+        MasterPasswordPromptDialog(
+            title = "Enable Auto-Backup Key",
+            subtitle = "Confirm your Master Password once to store a wrapped key for automatic encrypted Drive backups.",
+            confirmLabel = "Enable Auto-Backup",
+            errorMessage = autoBackupPasswordError,
+            onDismiss = {
+                showAutoBackupPasswordPrompt = false
+                autoBackupPasswordError = null
+            },
+            onConfirm = { pw ->
+                scope.launch {
+                    if (verifyMasterPassword(pw)) {
+                        showAutoBackupPasswordPrompt = false
+                        autoBackupPasswordError = null
+                        onToggleAutoBackup(true, pw)
+                    } else {
+                        autoBackupPasswordError = "Incorrect Master Password."
+                    }
+                }
+            }
+        )
+    }
+
+    pendingCsvExportUri?.let { targetUri ->
+        UnencryptedPortableExportDialog(
+            formatLabel = "CSV",
+            errorMessage = portableExportError,
+            onDismiss = {
+                pendingCsvExportUri = null
+                portableExportError = null
+            },
+            onConfirm = { pw ->
+                onExportPortableCsvToUri(targetUri, pw) { ok, msg ->
+                    if (ok) {
+                        pendingCsvExportUri = null
+                        portableExportError = null
+                        onShowMessage(msg)
+                    } else {
+                        portableExportError = msg
+                    }
+                }
+            }
+        )
+    }
+
+    pendingJsonExportUri?.let { targetUri ->
+        UnencryptedPortableExportDialog(
+            formatLabel = "JSON",
+            errorMessage = portableExportError,
+            onDismiss = {
+                pendingJsonExportUri = null
+                portableExportError = null
+            },
+            onConfirm = { pw ->
+                onExportPortableJsonToUri(targetUri, pw) { ok, msg ->
+                    if (ok) {
+                        pendingJsonExportUri = null
+                        portableExportError = null
+                        onShowMessage(msg)
+                    } else {
+                        portableExportError = msg
+                    }
+                }
             }
         )
     }
@@ -870,6 +983,56 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Outlined.Pin, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Column {
+                            Text("Quick PIN Unlock", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                if (prefs.quickPinEnabled) {
+                                    "4–8 digit PIN active (locks after 10 wrong tries or reboot)"
+                                } else {
+                                    "Optional 4–8 digit PIN for quick unlock & autofill"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = prefs.quickPinEnabled,
+                        onCheckedChange = { enable ->
+                            if (enable) {
+                                showQuickPinSetupDialog = true
+                            } else {
+                                onDisableQuickPin()
+                            }
+                        },
+                        modifier = Modifier.testTag("settings_quick_pin_switch")
+                    )
+                }
+                if (prefs.quickPinEnabled) {
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = { showQuickPinSetupDialog = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_change_quick_pin_button")
+                    ) {
+                        Text("Change Quick PIN")
+                    }
+                }
+
+                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Require Re-Auth on Reveal", style = MaterialTheme.typography.titleSmall)
                         Text(
@@ -1190,6 +1353,39 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Auto-Backup on Vault Changes", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Automatically upload an encrypted snapshot when items are saved or deleted",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = prefs.autoBackupEnabled,
+                            onCheckedChange = { enable ->
+                                if (!enable) {
+                                    onToggleAutoBackup(false, null)
+                                } else {
+                                    scope.launch {
+                                        if (isAutoBackupKeyConfigured()) {
+                                            onToggleAutoBackup(true, null)
+                                        } else {
+                                            autoBackupPasswordError = null
+                                            showAutoBackupPasswordPrompt = true
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("settings_auto_backup_switch")
+                        )
+                    }
                 }
 
                 HorizontalDivider(Modifier.padding(vertical = 12.dp))
@@ -1258,6 +1454,39 @@ fun SettingsScreen(
                     Icon(Icons.Outlined.FileUpload, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
                     Text("Import CSV")
+                }
+
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                Text("Portable Unencrypted Export (CSV / JSON)", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Export plain-text CSV or JSON for migrating to other tools. Always verify your Master Password and delete the file after moving.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            onBeginExternalFlow()
+                            createCsvExportLauncher.launch("vaultmint_export_${System.currentTimeMillis()}.csv")
+                        },
+                        modifier = Modifier.weight(1f).testTag("export_portable_csv_button")
+                    ) {
+                        Text("Export CSV")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onBeginExternalFlow()
+                            createJsonExportLauncher.launch("vaultmint_export_${System.currentTimeMillis()}.json")
+                        },
+                        modifier = Modifier.weight(1f).testTag("export_portable_json_button")
+                    ) {
+                        Text("Export JSON")
+                    }
                 }
             }
         }
@@ -1395,6 +1624,48 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth().testTag("configure_linked_autofill_button")
                     ) {
                         Text("Linked Apps & Websites ($linkedAutofillCount)")
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider()
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Auto-Copy 2FA Code on Autofill", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "When filling a website/app password, copy matching 2FA code to clipboard automatically",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = prefs.autoCopy2faOnAutofill,
+                            onCheckedChange = onSetAutoCopy2faOnAutofill,
+                            modifier = Modifier.testTag("settings_auto_copy_2fa_switch")
+                        )
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = {
+                                val credIntent = Intent(Settings.ACTION_CREDENTIAL_PROVIDER).apply {
+                                    data = Uri.parse("package:${context.packageName}")
+                                }
+                                runCatching { context.startActivity(credIntent) }
+                                    .onFailure {
+                                        runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                                            .onFailure { onShowMessage("Open Android Settings → Passwords, passkeys & autofill.") }
+                                    }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("configure_passkey_provider_button")
+                        ) {
+                            Text("Android 14+ Passkey & Credential Provider")
+                        }
                     }
                 }
             }

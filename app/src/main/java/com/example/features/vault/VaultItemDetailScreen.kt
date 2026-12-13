@@ -10,15 +10,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -52,6 +56,8 @@ import com.example.data.models.DecryptedVaultItem
 import com.example.data.models.VaultCategory
 import com.example.data.models.VaultSecretPayload
 import com.example.ui.components.MasterPasswordPromptDialog
+import com.example.ui.components.QrCodeDialog
+import com.example.ui.components.QrCodePayloadFormatter
 import com.example.ui.components.SecretFieldRow
 import com.example.ui.components.VaultCard
 import com.example.ui.components.icon
@@ -65,6 +71,13 @@ private data class PendingDetailAuthAction(
     val subtitle: String,
     val confirmLabel: String,
     val onAuthorized: () -> Unit
+)
+
+private data class PendingQrModalData(
+    val title: String,
+    val subtitle: String,
+    val payload: String,
+    val warningNote: String
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -81,6 +94,8 @@ fun VaultItemDetailScreen(
     getRemainingLockoutMillis: suspend () -> Long = { 0L },
     onToggleFavorite: (String, Boolean) -> Unit,
     onToggleRecoveryCodeUsed: (String, Int) -> Unit,
+    onRestoreHistoricalPassword: (String, String) -> Unit = { _, _ -> },
+    onShowMessage: (String) -> Unit = {},
     onCopySecret: (String, String) -> Unit,
     onEdit: (String) -> Unit,
     onDelete: (String) -> Unit,
@@ -91,6 +106,7 @@ fun VaultItemDetailScreen(
     var item by remember { mutableStateOf<DecryptedVaultItem?>(null) }
     val revealedFields = remember { mutableStateMapOf<String, Boolean>() }
     var pendingAuthAction by remember { mutableStateOf<PendingDetailAuthAction?>(null) }
+    var pendingQrModal by remember { mutableStateOf<PendingQrModalData?>(null) }
     var reauthError by remember { mutableStateOf<String?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
@@ -235,6 +251,16 @@ fun VaultItemDetailScreen(
         )
     }
 
+    pendingQrModal?.let { qr ->
+        QrCodeDialog(
+            title = qr.title,
+            subtitle = qr.subtitle,
+            payload = qr.payload,
+            warningNote = qr.warningNote,
+            onDismiss = { pendingQrModal = null }
+        )
+    }
+
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
@@ -342,6 +368,20 @@ fun VaultItemDetailScreen(
                             onCopy = { requestCopy("password", true, "Password", p.password) }
                         )
                         SecretFieldRow("Website URL", p.websiteUrl, false, true, {}, { requestCopy(null, false, "URL", p.websiteUrl) })
+                        if (normalizeHttpUrl(p.websiteUrl) != null) {
+                            FilledTonalButton(
+                                onClick = {
+                                    openWebsiteSafely(context, p.websiteUrl, onShowMessage)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("detail_open_website_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Open & Login")
+                            }
+                        }
                         SecretFieldRow("Category", p.categoryLabel, false, true, {}, { requestCopy(null, false, "Category", p.categoryLabel) })
                         SecretFieldRow(
                             label = "Notes",
@@ -350,6 +390,36 @@ fun VaultItemDetailScreen(
                             isRevealed = revealedFields["notes"] == true,
                             onToggleReveal = { requestReveal("notes") },
                             onCopy = { requestCopy("notes", true, "Notes", p.notes) }
+                        )
+                        CustomFieldsDetailSection(
+                            customFields = p.customFields,
+                            revealedFields = revealedFields,
+                            onToggleReveal = ::requestReveal,
+                            onCopy = ::requestCopy
+                        )
+                        PasswordHistoryDetailCard(
+                            history = p.passwordHistory,
+                            revealedFields = revealedFields,
+                            onToggleReveal = ::requestReveal,
+                            onCopy = { key, lbl, valStr -> requestCopy(key, true, lbl, valStr) },
+                            onRestorePassword = { historicalPw ->
+                                val performRestore: () -> Unit = {
+                                    onRestoreHistoricalPassword(loaded.id, historicalPw)
+                                    scope.launch {
+                                        kotlinx.coroutines.delay(150)
+                                        item = loadItem(itemId)
+                                    }
+                                }
+                                if (requireReauthOnReveal) {
+                                    executeWithReauth(
+                                        promptSubtitle = "Authenticate to restore this previous password",
+                                        confirmLabel = "Restore",
+                                        action = performRestore
+                                    )
+                                } else {
+                                    performRestore()
+                                }
+                            }
                         )
                     }
 
@@ -374,6 +444,168 @@ fun VaultItemDetailScreen(
                             isRevealed = true,
                             onToggleReveal = {},
                             onCopy = {}
+                        )
+                        FilledTonalButton(
+                            onClick = {
+                                val showQr = {
+                                    pendingQrModal = PendingQrModalData(
+                                        title = "Export 2FA QR Code",
+                                        subtitle = "Scan with another authenticator app to transfer ${p.issuer.ifBlank { p.accountName }}",
+                                        payload = QrCodePayloadFormatter.formatOtpAuthUri(p),
+                                        warningNote = "Warning: Anyone who scans this QR code receives your 2FA secret key."
+                                    )
+                                }
+                                if (requireReauthOnReveal) {
+                                    executeWithReauth(
+                                        promptSubtitle = "Authenticate to show your 2FA export QR code",
+                                        confirmLabel = "Show QR",
+                                        action = showQr
+                                    )
+                                } else {
+                                    showQr()
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("detail_export_2fa_qr_button")
+                        ) {
+                            Icon(Icons.Outlined.QrCode2, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Export 2FA QR Code")
+                        }
+                    }
+
+                    is VaultSecretPayload.PasskeyCredential -> {
+                        SecretFieldRow("Relying Party ID", p.relyingPartyId, false, true, {}, { requestCopy(null, false, "Domain", p.relyingPartyId) })
+                        SecretFieldRow("Display Name", p.relyingPartyName, false, true, {}, {})
+                        SecretFieldRow("Username", p.userName, false, true, {}, { requestCopy(null, false, "Username", p.userName) })
+                        SecretFieldRow("User Display Name", p.userDisplayName, false, true, {}, {})
+                        SecretFieldRow("Origin", p.origin, false, true, {}, { requestCopy(null, false, "Origin", p.origin) })
+                        SecretFieldRow("Caller App", p.packageName, false, true, {}, {})
+                        SecretFieldRow("Signature Counter", p.signCount.toString(), false, true, {}, {})
+                        SecretFieldRow(
+                            label = "Credential ID",
+                            value = p.credentialIdBase64,
+                            isSecret = true,
+                            isRevealed = revealedFields["passkey_cred_id"] == true,
+                            onToggleReveal = { requestReveal("passkey_cred_id") },
+                            onCopy = { requestCopy("passkey_cred_id", true, "Credential ID", p.credentialIdBase64) }
+                        )
+                        SecretFieldRow(
+                            label = "Notes",
+                            value = p.notes,
+                            isSecret = true,
+                            isRevealed = revealedFields["notes"] == true,
+                            onToggleReveal = { requestReveal("notes") },
+                            onCopy = { requestCopy("notes", true, "Notes", p.notes) }
+                        )
+                    }
+
+                    is VaultSecretPayload.BankCard -> {
+                        SecretFieldRow("Cardholder Name", p.cardholderName, false, true, {}, { requestCopy(null, false, "Cardholder", p.cardholderName) })
+                        SecretFieldRow(
+                            label = "Card Number",
+                            value = p.cardNumber,
+                            isSecret = true,
+                            isRevealed = revealedFields["card_number"] == true,
+                            onToggleReveal = { requestReveal("card_number") },
+                            onCopy = { requestCopy("card_number", true, "Card Number", p.cardNumber) }
+                        )
+                        val expiry = listOf(p.expiryMonth.trim(), p.expiryYear.trim()).filter { it.isNotEmpty() }.joinToString("/")
+                        SecretFieldRow("Expiry Date", expiry, false, true, {}, { requestCopy(null, false, "Expiry", expiry) })
+                        SecretFieldRow(
+                            label = "CVV / Security Code",
+                            value = p.cvv,
+                            isSecret = true,
+                            isRevealed = revealedFields["card_cvv"] == true,
+                            onToggleReveal = { requestReveal("card_cvv") },
+                            onCopy = { requestCopy("card_cvv", true, "CVV", p.cvv) }
+                        )
+                        SecretFieldRow(
+                            label = "PIN",
+                            value = p.pin,
+                            isSecret = true,
+                            isRevealed = revealedFields["card_pin"] == true,
+                            onToggleReveal = { requestReveal("card_pin") },
+                            onCopy = { requestCopy("card_pin", true, "PIN", p.pin) }
+                        )
+                        SecretFieldRow("Billing ZIP / Postal Code", p.billingZip, false, true, {}, { requestCopy(null, false, "Billing ZIP", p.billingZip) })
+                        SecretFieldRow(
+                            label = "Notes",
+                            value = p.notes,
+                            isSecret = true,
+                            isRevealed = revealedFields["notes"] == true,
+                            onToggleReveal = { requestReveal("notes") },
+                            onCopy = { requestCopy("notes", true, "Notes", p.notes) }
+                        )
+                        CustomFieldsDetailSection(
+                            customFields = p.customFields,
+                            revealedFields = revealedFields,
+                            onToggleReveal = ::requestReveal,
+                            onCopy = ::requestCopy
+                        )
+                    }
+
+                    is VaultSecretPayload.CryptoWallet -> {
+                        SecretFieldRow("Network / Chain", p.network, false, true, {}, { requestCopy(null, false, "Network", p.network) })
+                        SecretFieldRow("Public Address", p.publicAddress, false, true, {}, { requestCopy(null, false, "Public Address", p.publicAddress) })
+                        SecretFieldRow(
+                            label = "Recovery Seed Phrase",
+                            value = p.seedPhrase,
+                            isSecret = true,
+                            isRevealed = revealedFields["crypto_seed"] == true,
+                            onToggleReveal = { requestReveal("crypto_seed") },
+                            onCopy = { requestCopy("crypto_seed", true, "Seed Phrase", p.seedPhrase) }
+                        )
+                        SecretFieldRow(
+                            label = "Private Key",
+                            value = p.privateKey,
+                            isSecret = true,
+                            isRevealed = revealedFields["crypto_priv"] == true,
+                            onToggleReveal = { requestReveal("crypto_priv") },
+                            onCopy = { requestCopy("crypto_priv", true, "Private Key", p.privateKey) }
+                        )
+                        SecretFieldRow(
+                            label = "Notes",
+                            value = p.notes,
+                            isSecret = true,
+                            isRevealed = revealedFields["notes"] == true,
+                            onToggleReveal = { requestReveal("notes") },
+                            onCopy = { requestCopy("notes", true, "Notes", p.notes) }
+                        )
+                        CustomFieldsDetailSection(
+                            customFields = p.customFields,
+                            revealedFields = revealedFields,
+                            onToggleReveal = ::requestReveal,
+                            onCopy = ::requestCopy
+                        )
+                    }
+
+                    is VaultSecretPayload.SoftwareLicense -> {
+                        SecretFieldRow(
+                            label = "License Key",
+                            value = p.licenseKey,
+                            isSecret = true,
+                            isRevealed = revealedFields["license_key"] == true,
+                            onToggleReveal = { requestReveal("license_key") },
+                            onCopy = { requestCopy("license_key", true, "License Key", p.licenseKey) }
+                        )
+                        SecretFieldRow("Registered Email", p.registeredEmail, false, true, {}, { requestCopy(null, false, "Email", p.registeredEmail) })
+                        SecretFieldRow("Edition / Plan", p.edition, false, true, {}, { requestCopy(null, false, "Edition", p.edition) })
+                        SecretFieldRow("Expiration / Renewal", p.expiryDate, false, true, {}, { requestCopy(null, false, "Expiry", p.expiryDate) })
+                        SecretFieldRow(
+                            label = "Notes",
+                            value = p.notes,
+                            isSecret = true,
+                            isRevealed = revealedFields["notes"] == true,
+                            onToggleReveal = { requestReveal("notes") },
+                            onCopy = { requestCopy("notes", true, "Notes", p.notes) }
+                        )
+                        CustomFieldsDetailSection(
+                            customFields = p.customFields,
+                            revealedFields = revealedFields,
+                            onToggleReveal = ::requestReveal,
+                            onCopy = ::requestCopy
                         )
                     }
 
@@ -473,6 +705,12 @@ fun VaultItemDetailScreen(
                             onToggleReveal = { requestReveal("notes") },
                             onCopy = { requestCopy("notes", true, "Notes", p.notes) }
                         )
+                        CustomFieldsDetailSection(
+                            customFields = p.customFields,
+                            revealedFields = revealedFields,
+                            onToggleReveal = ::requestReveal,
+                            onCopy = ::requestCopy
+                        )
                     }
 
                     is VaultSecretPayload.SecureNote -> {
@@ -498,6 +736,34 @@ fun VaultItemDetailScreen(
                             onCopy = { requestCopy("wifi_pass", true, "Wi-Fi Password", p.password) }
                         )
                         SecretFieldRow("Security Type", p.securityType, false, true, {}, {})
+                        FilledTonalButton(
+                            onClick = {
+                                val showQr = {
+                                    pendingQrModal = PendingQrModalData(
+                                        title = "Wi-Fi Network QR Code",
+                                        subtitle = "Scan with any phone camera to join \"${p.networkName}\"",
+                                        payload = QrCodePayloadFormatter.formatWifiQrPayload(p),
+                                        warningNote = "Warning: Anyone who scans this QR code can view your Wi-Fi password."
+                                    )
+                                }
+                                if (requireReauthOnReveal) {
+                                    executeWithReauth(
+                                        promptSubtitle = "Authenticate to show Wi-Fi sharing QR code",
+                                        confirmLabel = "Show QR",
+                                        action = showQr
+                                    )
+                                } else {
+                                    showQr()
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("detail_wifi_qr_button")
+                        ) {
+                            Icon(Icons.Outlined.QrCode2, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Show Wi-Fi QR Code")
+                        }
                         SecretFieldRow(
                             label = "Notes",
                             value = p.notes,
@@ -534,6 +800,12 @@ fun VaultItemDetailScreen(
                             isRevealed = revealedFields["extra"] == true,
                             onToggleReveal = { requestReveal("extra") },
                             onCopy = { requestCopy("extra", true, "Info", p.additionalInfo) }
+                        )
+                        CustomFieldsDetailSection(
+                            customFields = p.customFields,
+                            revealedFields = revealedFields,
+                            onToggleReveal = ::requestReveal,
+                            onCopy = ::requestCopy
                         )
                     }
                 }

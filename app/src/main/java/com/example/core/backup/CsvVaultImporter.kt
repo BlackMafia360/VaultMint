@@ -33,7 +33,10 @@ data class CsvImportPreview(
     val wifiCount: Int = 0,
     val apiKeyCount: Int = 0,
     val recoveryCount: Int = 0,
-    val personalInfoCount: Int = 0
+    val personalInfoCount: Int = 0,
+    val cardCount: Int = 0,
+    val cryptoCount: Int = 0,
+    val licenseCount: Int = 0
 )
 
 object CsvVaultImporter {
@@ -159,6 +162,9 @@ object CsvVaultImporter {
         var apiKeyCount = 0
         var recoveryCount = 0
         var personalInfoCount = 0
+        var cardCount = 0
+        var cryptoCount = 0
+        var licenseCount = 0
         var skippedRows = 0
 
         for (rowIdx in 1 until rows.size) {
@@ -181,6 +187,10 @@ object CsvVaultImporter {
                         VaultCategory.API_KEY -> apiKeyCount++
                         VaultCategory.RECOVERY_CODES -> recoveryCount++
                         VaultCategory.PERSONAL_INFO -> personalInfoCount++
+                        VaultCategory.BANK_CARD -> cardCount++
+                        VaultCategory.CRYPTO_WALLET -> cryptoCount++
+                        VaultCategory.SOFTWARE_LICENSE -> licenseCount++
+                        VaultCategory.PASSKEY -> Unit
                     }
                 }
             }
@@ -200,7 +210,10 @@ object CsvVaultImporter {
             wifiCount = wifiCount,
             apiKeyCount = apiKeyCount,
             recoveryCount = recoveryCount,
-            personalInfoCount = personalInfoCount
+            personalInfoCount = personalInfoCount,
+            cardCount = cardCount,
+            cryptoCount = cryptoCount,
+            licenseCount = licenseCount
         )
     }
 
@@ -296,7 +309,8 @@ object CsvVaultImporter {
         ) {
             return CsvImportFormat.BITWARDEN
         }
-        if (("url" in keys || "origin_url" in keys) &&
+        if ("type" !in keys &&
+            ("url" in keys || "origin_url" in keys) &&
             ("username" in keys || "username_value" in keys) &&
             ("password" in keys || "password_value" in keys)
         ) {
@@ -453,6 +467,56 @@ object CsvVaultImporter {
             return listOf(buildItem(payload, isFavorite = isFavorite, nowMillis = nowMillis))
         }
 
+        // 4b. Bank Cards
+        if (rawType in CARD_TYPE_NAMES) {
+            val cardNum = row.valueFor(headerIndex, "card_number", "number").trim()
+                .ifBlank { rawPassword.trim() }
+            val holder = row.valueFor(headerIndex, "cardholder", "cardholder_name", "holder").trim()
+                .ifBlank { rawUser }
+            val expMonth = row.valueFor(headerIndex, "expiry_month", "exp_month").trim()
+            val expYear = row.valueFor(headerIndex, "expiry_year", "exp_year").trim()
+            val cvv = row.valueFor(headerIndex, "cvv", "cvc", "security_code").trim()
+            val pin = row.valueFor(headerIndex, "pin").trim()
+            if (rawName.isBlank() && cardNum.isBlank() && holder.isBlank() && rawNote.isBlank()) {
+                return emptyList()
+            }
+            var parsedMonth = expMonth
+            var parsedYear = expYear
+            var parsedCvv = cvv
+            var parsedPin = pin
+            val remainingNoteLines = mutableListOf<String>()
+            rawNote.lines().forEach { line ->
+                val trimmed = line.trim()
+                when {
+                    parsedMonth.isBlank() && parsedYear.isBlank() && trimmed.startsWith("Expiry:", ignoreCase = true) -> {
+                        val expParts = trimmed.substringAfter(':').trim().split('/')
+                        if (expParts.size == 2) {
+                            parsedMonth = expParts[0].trim()
+                            parsedYear = expParts[1].trim()
+                        }
+                    }
+                    parsedCvv.isBlank() && trimmed.startsWith("CVV:", ignoreCase = true) -> {
+                        parsedCvv = trimmed.substringAfter(':').trim()
+                    }
+                    parsedPin.isBlank() && trimmed.startsWith("PIN:", ignoreCase = true) -> {
+                        parsedPin = trimmed.substringAfter(':').trim()
+                    }
+                    trimmed.isNotEmpty() -> remainingNoteLines += trimmed
+                }
+            }
+            val payload = VaultSecretPayload.BankCard(
+                cardName = rawName.ifBlank { "Imported Card" },
+                cardholderName = holder,
+                cardNumber = cardNum,
+                expiryMonth = parsedMonth,
+                expiryYear = parsedYear,
+                cvv = parsedCvv,
+                pin = parsedPin,
+                notes = remainingNoteLines.joinToString("\n")
+            )
+            return listOf(buildItem(payload, isFavorite = isFavorite, nowMillis = nowMillis))
+        }
+
         // 5. Explicit Secure Note
         if (rawType in NOTE_TYPE_NAMES) {
             if (rawName.isBlank() && rawNote.isBlank()) return emptyList()
@@ -525,7 +589,7 @@ object CsvVaultImporter {
 
         when {
             isStrictlyTotpOnly -> {
-                imported += buildItem(parsedTotp!!, isFavorite = isFavorite, nowMillis = nowMillis)
+                imported += buildItem(parsedTotp, isFavorite = isFavorite, nowMillis = nowMillis)
             }
             isNoteOnlyRow -> {
                 val notePayload = VaultSecretPayload.SecureNote(
@@ -956,6 +1020,7 @@ object CsvVaultImporter {
     private val RECOVERY_TYPE_NAMES = setOf("recovery", "recovery_codes", "recovery codes", "backup_codes", "backup codes")
     private val API_TYPE_NAMES = setOf("api", "api_key", "apikey", "token", "sshkey", "ssh_key")
     private val PERSONAL_TYPE_NAMES = setOf("identity", "personal", "personal_info", "personal info")
+    private val CARD_TYPE_NAMES = setOf("card", "bank_card", "bank card", "credit_card", "credit card", "payment_card")
     private val NOTE_TYPE_NAMES = setOf("note", "secure_note", "securenote", "secure note")
     private val TOTP_TYPE_NAMES = setOf("totp", "2fa", "authenticator", "otp")
 }

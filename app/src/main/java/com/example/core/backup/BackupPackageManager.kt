@@ -6,6 +6,7 @@ import com.example.core.crypto.VaultCryptoEngine
 import com.example.data.models.DecryptedVaultItem
 import com.example.data.models.VaultCategory
 import com.example.data.models.VaultSecretPayload
+import com.example.domain.repository.nonSecretDisplayMetadata
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -24,7 +25,10 @@ data class BackupItemRecord(
 
 @Serializable
 data class VaultBackupPayload(
-    val items: List<BackupItemRecord>
+    val items: List<BackupItemRecord>,
+    val linkedAppBindings: Map<String, Set<String>> = emptyMap(),
+    val linkedWebBindings: Map<String, Set<String>> = emptyMap(),
+    val customAuthFolders: Set<String> = emptySet()
 )
 
 @Serializable
@@ -39,14 +43,17 @@ data class VaultMintBackupEnvelope(
 ) {
     companion object {
         const val FORMAT_MAGIC = "VAULTMINT_BACKUP"
-        const val CURRENT_BACKUP_VERSION = 1
+        const val CURRENT_BACKUP_VERSION = 2
     }
 }
 
 data class ParsedBackupPreview(
     val backupId: String,
     val createdAtMillis: Long,
-    val items: List<DecryptedVaultItem>
+    val items: List<DecryptedVaultItem>,
+    val linkedAppBindings: Map<String, Set<String>> = emptyMap(),
+    val linkedWebBindings: Map<String, Set<String>> = emptyMap(),
+    val customAuthFolders: Set<String> = emptySet()
 )
 
 object BackupPackageManager {
@@ -60,7 +67,10 @@ object BackupPackageManager {
         items: List<DecryptedVaultItem>,
         masterPassword: CharArray,
         kdfMemoryKb: Int = Argon2KdfParams.DEFAULT_MEMORY_KB,
-        kdfIterations: Int = Argon2KdfParams.DEFAULT_ITERATIONS
+        kdfIterations: Int = Argon2KdfParams.DEFAULT_ITERATIONS,
+        linkedAppBindings: Map<String, Set<String>> = emptyMap(),
+        linkedWebBindings: Map<String, Set<String>> = emptyMap(),
+        customAuthFolders: Set<String> = emptySet()
     ): ByteArray {
         val kdfParams = VaultCryptoEngine.createKdfParams(
             memoryKb = kdfMemoryKb,
@@ -71,7 +81,10 @@ object BackupPackageManager {
             createEncryptedBackupWithDerivedKey(
                 items = items,
                 derivedKey = key,
-                kdfParams = kdfParams
+                kdfParams = kdfParams,
+                linkedAppBindings = linkedAppBindings,
+                linkedWebBindings = linkedWebBindings,
+                customAuthFolders = customAuthFolders
             )
         } finally {
             VaultCryptoEngine.zeroize(key)
@@ -81,7 +94,10 @@ object BackupPackageManager {
     fun createEncryptedBackupWithDerivedKey(
         items: List<DecryptedVaultItem>,
         derivedKey: ByteArray,
-        kdfParams: Argon2KdfParams
+        kdfParams: Argon2KdfParams,
+        linkedAppBindings: Map<String, Set<String>> = emptyMap(),
+        linkedWebBindings: Map<String, Set<String>> = emptyMap(),
+        customAuthFolders: Set<String> = emptySet()
     ): ByteArray {
         kdfParams.validate()
         val backupId = UUID.randomUUID().toString()
@@ -96,8 +112,14 @@ object BackupPackageManager {
                 payload = item.payload
             )
         }
-        val payloadBytes = json.encodeToString(VaultBackupPayload(records))
-            .toByteArray(StandardCharsets.UTF_8)
+        val payloadBytes = json.encodeToString(
+            VaultBackupPayload(
+                items = records,
+                linkedAppBindings = linkedAppBindings,
+                linkedWebBindings = linkedWebBindings,
+                customAuthFolders = customAuthFolders
+            )
+        ).toByteArray(StandardCharsets.UTF_8)
 
         return try {
             val aad = buildAad(
@@ -165,15 +187,7 @@ object BackupPackageManager {
                 "Backup integrity check failed: item count mismatch"
             }
             val decryptedItems = payload.items.map { rec ->
-                val (title, subtitle) = when (val p = rec.payload) {
-                    is VaultSecretPayload.PasswordAccount -> p.serviceName to p.username.ifBlank { p.email }
-                    is VaultSecretPayload.AuthenticatorAccount -> p.issuer.ifBlank { p.accountName } to p.accountName
-                    is VaultSecretPayload.RecoveryCodes -> p.serviceName to "${p.codes.count { !it.used }} unused of ${p.codes.size}"
-                    is VaultSecretPayload.ApiKeyToken -> p.serviceName to p.categoryLabel
-                    is VaultSecretPayload.SecureNote -> p.title to p.categoryLabel
-                    is VaultSecretPayload.WifiNetwork -> p.networkName to p.securityType
-                    is VaultSecretPayload.PersonalInfo -> p.title to p.fullName.ifBlank { p.email }
-                }
+                val (title, subtitle) = rec.payload.nonSecretDisplayMetadata()
                 DecryptedVaultItem(
                     id = rec.id,
                     category = rec.category,
@@ -188,7 +202,10 @@ object BackupPackageManager {
             ParsedBackupPreview(
                 backupId = envelope.backupId,
                 createdAtMillis = envelope.createdAtMillis,
-                items = decryptedItems
+                items = decryptedItems,
+                linkedAppBindings = payload.linkedAppBindings,
+                linkedWebBindings = payload.linkedWebBindings,
+                customAuthFolders = payload.customAuthFolders
             )
         } finally {
             VaultCryptoEngine.zeroize(plaintext, key)

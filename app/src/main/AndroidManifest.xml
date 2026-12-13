@@ -59,6 +59,18 @@
             android:theme="@style/Theme.VaultMint"
             android:excludeFromRecents="true" />
 
+        <activity
+            android:name=".features.autofill.AutofillSaveActivity"
+            android:exported="false"
+            android:theme="@style/Theme.VaultMint"
+            android:excludeFromRecents="true" />
+
+        <activity
+            android:name=".features.autofill.CredentialProviderActivity"
+            android:exported="false"
+            android:theme="@style/Theme.VaultMint"
+            android:excludeFromRecents="true" />
+
         <service
             android:name=".features.autofill.VaultMintAutofillService"
             android:label="@string/autofill_service_label"
@@ -70,6 +82,31 @@
             <meta-data
                 android:name="android.autofill"
                 android:resource="@xml/autofill_service_config" />
+        </service>
+
+        <service
+            android:name=".features.autofill.VaultMintCredentialProviderService"
+            android:label="@string/credential_provider_label"
+            android:permission="android.permission.BIND_CREDENTIAL_PROVIDER_SERVICE"
+            android:exported="true"
+            tools:targetApi="34">
+            <intent-filter>
+                <action android:name="android.service.credentials.CredentialProviderService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.credentials.provider"
+                android:resource="@xml/credential_provider" />
+        </service>
+
+        <service
+            android:name=".core.security.VaultMintLockTileService"
+            android:label="@string/qs_tile_lock_label"
+            android:icon="@drawable/ic_tile_lock"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
         </service>
 
     </application>

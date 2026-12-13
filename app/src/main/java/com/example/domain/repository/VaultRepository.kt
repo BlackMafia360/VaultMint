@@ -23,6 +23,19 @@ interface VaultRepository {
     suspend fun unlockWithBiometric(cipher: Cipher): Boolean
     suspend fun disableBiometric()
 
+    suspend fun isQuickPinEnabled(): Boolean
+    suspend fun enableQuickPin(pin: CharArray)
+    suspend fun unlockWithQuickPin(pin: CharArray): Boolean
+    suspend fun disableQuickPin()
+
+    suspend fun isAutoBackupKeyConfigured(): Boolean
+    suspend fun configureAutoBackupKey(masterPassword: CharArray): Boolean
+    suspend fun createAutoBackupPackageBytes(
+        linkedAppBindings: Map<String, Set<String>> = emptyMap(),
+        linkedWebBindings: Map<String, Set<String>> = emptyMap(),
+        customAuthFolders: Set<String> = emptySet()
+    ): ByteArray?
+
     fun lockVault()
 
     fun observeSummaries(): Flow<List<VaultItemSummary>>
@@ -49,16 +62,25 @@ interface VaultRepository {
     suspend fun permanentlyDeleteItem(id: String)
     suspend fun permanentlyDeleteItems(ids: Set<String>): Int
     suspend fun emptyTrash()
+    suspend fun purgeExpiredTrash(maxAgeMillis: Long = DEFAULT_TRASH_RETENTION_MILLIS): Int
     suspend fun replaceAllItems(items: List<DecryptedVaultItem>)
     suspend fun mergeItems(
         items: List<DecryptedVaultItem>,
         updateIfNewerById: Boolean = false
     ): MergeImportResult
+
+    companion object {
+        const val DEFAULT_TRASH_RETENTION_MILLIS: Long = 30L * 24L * 60L * 60L * 1000L
+    }
 }
 
 fun VaultSecretPayload.category(): VaultCategory = when (this) {
     is VaultSecretPayload.PasswordAccount -> VaultCategory.PASSWORD
     is VaultSecretPayload.AuthenticatorAccount -> VaultCategory.AUTHENTICATOR
+    is VaultSecretPayload.PasskeyCredential -> VaultCategory.PASSKEY
+    is VaultSecretPayload.BankCard -> VaultCategory.BANK_CARD
+    is VaultSecretPayload.CryptoWallet -> VaultCategory.CRYPTO_WALLET
+    is VaultSecretPayload.SoftwareLicense -> VaultCategory.SOFTWARE_LICENSE
     is VaultSecretPayload.RecoveryCodes -> VaultCategory.RECOVERY_CODES
     is VaultSecretPayload.ApiKeyToken -> VaultCategory.API_KEY
     is VaultSecretPayload.SecureNote -> VaultCategory.SECURE_NOTE
@@ -72,6 +94,21 @@ fun VaultSecretPayload.nonSecretDisplayMetadata(): Pair<String, String> = when (
 
     is VaultSecretPayload.AuthenticatorAccount ->
         issuer.ifBlank { accountName }.ifBlank { "Authenticator" } to accountName
+
+    is VaultSecretPayload.PasskeyCredential ->
+        relyingPartyName.ifBlank { relyingPartyId }.ifBlank { "Passkey" } to userName.ifBlank { relyingPartyId }
+
+    is VaultSecretPayload.BankCard -> {
+        val digits = cardNumber.filter { it.isDigit() }
+        val masked = if (digits.length >= 4) "•••• ${digits.takeLast(4)}" else cardholderName.ifBlank { "Payment Card" }
+        cardName.ifBlank { "Bank Card" } to masked
+    }
+
+    is VaultSecretPayload.CryptoWallet ->
+        walletName.ifBlank { "Crypto Wallet" } to network.ifBlank { "Self-Custody" }
+
+    is VaultSecretPayload.SoftwareLicense ->
+        productName.ifBlank { "Software License" } to registeredEmail.ifBlank { edition }.ifBlank { "License Key" }
 
     is VaultSecretPayload.RecoveryCodes ->
         serviceName.ifBlank { "Recovery Codes" } to "${codes.count { !it.used }} unused of ${codes.size}"

@@ -11,6 +11,7 @@ import android.view.autofill.AutofillId
 import android.view.autofill.AutofillManager
 import android.view.autofill.AutofillValue
 import android.widget.RemoteViews
+import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
@@ -21,10 +22,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.Pin
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -55,11 +59,15 @@ import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.VaultMintApplication
+import com.example.core.biometric.BiometricCapability
+import com.example.core.biometric.BiometricCryptoResult
+import com.example.data.local.AppSecurityPreferences
 import com.example.data.models.DecryptedVaultItem
 import com.example.data.models.VaultSecretPayload
 import com.example.features.authenticator.TotpEngine
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.VaultMintTheme
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class AutofillAuthActivity : FragmentActivity() {
@@ -94,6 +102,7 @@ class AutofillAuthActivity : FragmentActivity() {
             VaultMintTheme(themeMode = prefs.themeMode) {
                 AutofillAuthScreen(
                     app = app,
+                    prefs = prefs,
                     domain = domain,
                     domainTrustedInitially = domainTrustedInitially,
                     pkg = pkg,
@@ -101,7 +110,10 @@ class AutofillAuthActivity : FragmentActivity() {
                     isOtpRequest = otpId != null && passwordId == null,
                     hasOtpField = otpId != null,
                     hasPasswordOrUserField = usernameId != null || passwordId != null,
-                    onCredentialPicked = { item, rememberNativeAppLink, rememberWebSiteHost ->
+                    onRequestBiometricUnlock = { onUnlocked ->
+                        launchBiometricPrompt(app, onUnlocked)
+                    },
+                    onCredentialPicked = { item, rememberNativeAppLink, rememberWebSiteHost, isCurrentDomainTrusted ->
                         if (rememberNativeAppLink && pkg.isNotBlank() && certSha256.isNotBlank()) {
                             app.container.preferencesStore.addLinkedAppBinding(
                                 itemId = item.id,
@@ -115,6 +127,17 @@ class AutofillAuthActivity : FragmentActivity() {
                                 websiteHost = rememberWebSiteHost
                             )
                         }
+                        if (item.payload is VaultSecretPayload.PasswordAccount &&
+                            app.container.preferencesStore.getAutoCopy2faOnAutofill()
+                        ) {
+                            autoCopyMatchingTotpIfPresent(
+                                app = app,
+                                passwordItem = item,
+                                domain = if (isCurrentDomainTrusted) domain else null,
+                                pkg = pkg,
+                                certSha256 = certSha256
+                            )
+                        }
                         deliverAutofillResult(item, usernameId, passwordId, otpId, returnFillResponse)
                     },
                     onCancel = {
@@ -124,6 +147,89 @@ class AutofillAuthActivity : FragmentActivity() {
                 )
             }
         }
+    }
+
+    private fun launchBiometricPrompt(
+        app: VaultMintApplication,
+        onUnlocked: () -> Unit
+    ) {
+        val scope = kotlinx.coroutines.MainScope()
+        scope.launch {
+            if (app.container.vaultRepository.requiresPostRebootMasterPassword()) {
+                Toast.makeText(
+                    this@AutofillAuthActivity,
+                    "Master Password is required once after reboot",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@launch
+            }
+            val meta = app.container.preferencesStore.getCryptoMetadata()
+            val bioWrapped = meta.biometricWrappedDek ?: return@launch
+            when (val crypto = app.container.biometricManager.createDecryptCryptoObject(bioWrapped.nonceBase64)) {
+                is BiometricCryptoResult.Ready -> {
+                    app.container.biometricManager.showBiometricPrompt(
+                        activity = this@AutofillAuthActivity,
+                        title = "Unlock VaultMint Autofill",
+                        subtitle = "Authenticate to unlock and match credentials",
+                        negativeButtonText = "Use Password",
+                        cryptoObject = crypto.cryptoObject,
+                        onSuccess = { authResult ->
+                            val cipher = authResult.cryptoObject?.cipher ?: return@showBiometricPrompt
+                            scope.launch {
+                                if (app.container.vaultRepository.unlockWithBiometric(cipher)) {
+                                    onUnlocked()
+                                }
+                            }
+                        },
+                        onError = { /* allow fallback to PIN/MP */ }
+                    )
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    private suspend fun autoCopyMatchingTotpIfPresent(
+        app: VaultMintApplication,
+        passwordItem: DecryptedVaultItem,
+        domain: String?,
+        pkg: String?,
+        certSha256: String?
+    ) {
+        val allItems = app.container.vaultRepository.getAllDecryptedItems()
+        val linkedApps = app.container.preferencesStore.getLinkedAppBindings()
+        val linkedWeb = app.container.preferencesStore.getLinkedWebBindings()
+        val matchingAuth = findMatchingTotpForPasswordItem(
+            passwordItem = passwordItem,
+            allItems = allItems,
+            trustedWebDomain = domain,
+            packageName = pkg,
+            certSha256 = certSha256,
+            linkedAppBindings = linkedApps,
+            linkedWebBindings = linkedWeb
+        ) ?: return
+
+        val authPayload = matchingAuth.payload as? VaultSecretPayload.AuthenticatorAccount ?: return
+        val code = runCatching {
+            TotpEngine.generateCode(
+                secretBase32 = authPayload.secretBase32,
+                periodSeconds = authPayload.periodSeconds,
+                digits = authPayload.digits,
+                algorithm = authPayload.algorithm
+            ).code
+        }.getOrNull() ?: return
+
+        val prefs = app.container.preferencesStore.securityPreferences.first()
+        app.container.clipboardManager.copySensitive(
+            label = "VaultMint 2FA (${matchingAuth.title})",
+            secretValue = code,
+            clearAfterSeconds = prefs.clipboardTimeout.seconds
+        )
+        Toast.makeText(
+            this,
+            "2FA code copied (${matchingAuth.title})",
+            Toast.LENGTH_SHORT
+        ).show()
     }
 
     private fun getAutofillIdExtra(key: String): AutofillId? {
@@ -251,6 +357,34 @@ class AutofillAuthActivity : FragmentActivity() {
                 }
             }
         }
+
+        internal fun findMatchingTotpForPasswordItem(
+            passwordItem: DecryptedVaultItem,
+            allItems: List<DecryptedVaultItem>,
+            trustedWebDomain: String?,
+            packageName: String?,
+            certSha256: String?,
+            linkedAppBindings: Map<String, Set<String>>,
+            linkedWebBindings: Map<String, Set<String>>
+        ): DecryptedVaultItem? {
+            val pwPayload = passwordItem.payload as? VaultSecretPayload.PasswordAccount ?: return null
+            val candidateDomain = trustedWebDomain?.takeIf { it.isNotBlank() }
+                ?: VaultMintAutofillService.extractHost(pwPayload.websiteUrl).takeIf { it.contains('.') }
+            val matches = VaultMintAutofillService.filterMatchingAuthenticators(
+                items = allItems,
+                trustedWebDomain = candidateDomain,
+                packageName = packageName,
+                certSha256 = certSha256,
+                linkedAppBindings = linkedAppBindings,
+                linkedWebBindings = linkedWebBindings
+            )
+            if (matches.isEmpty()) return null
+            val targetEmail = pwPayload.email.ifBlank { pwPayload.username }.trim().lowercase()
+            return matches.firstOrNull { auth ->
+                val ap = auth.payload as? VaultSecretPayload.AuthenticatorAccount
+                targetEmail.isNotBlank() && ap?.accountName?.trim()?.lowercase() == targetEmail
+            } ?: matches.first()
+        }
     }
 }
 
@@ -262,6 +396,7 @@ private data class AutofillCandidatePartitions(
 @Composable
 private fun AutofillAuthScreen(
     app: VaultMintApplication,
+    prefs: AppSecurityPreferences,
     domain: String,
     domainTrustedInitially: Boolean,
     pkg: String,
@@ -269,11 +404,15 @@ private fun AutofillAuthScreen(
     isOtpRequest: Boolean,
     hasOtpField: Boolean,
     hasPasswordOrUserField: Boolean,
-    onCredentialPicked: suspend (DecryptedVaultItem, Boolean, String?) -> Unit,
+    onRequestBiometricUnlock: (onUnlocked: () -> Unit) -> Unit,
+    onCredentialPicked: suspend (DecryptedVaultItem, Boolean, String?, Boolean) -> Unit,
     onCancel: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var password by remember { mutableStateOf("") }
+    var useQuickPin by remember { mutableStateOf(false) }
+    var canBiometricUnlock by remember { mutableStateOf(false) }
+    var canQuickPinUnlock by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var domainTrusted by remember { mutableStateOf(domainTrustedInitially) }
@@ -322,9 +461,20 @@ private fun AutofillAuthScreen(
         )
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(prefs.biometricEnabled, prefs.quickPinEnabled) {
         if (app.container.sessionManager.isUnlocked()) {
             partitions = loadCandidatePartitions(domainTrusted)
+        } else {
+            val needsRebootMp = app.container.vaultRepository.requiresPostRebootMasterPassword()
+            val bioCapable = app.container.biometricManager.checkCapability() == BiometricCapability.AVAILABLE
+            canBiometricUnlock = prefs.biometricEnabled && bioCapable && !needsRebootMp
+            canQuickPinUnlock = prefs.quickPinEnabled && !needsRebootMp
+            if (canQuickPinUnlock) useQuickPin = true
+            if (canBiometricUnlock) {
+                onRequestBiometricUnlock {
+                    scope.launch { partitions = loadCandidatePartitions(domainTrusted) }
+                }
+            }
         }
     }
 
@@ -406,7 +556,7 @@ private fun AutofillAuthScreen(
                         pendingUnverifiedConfirm = null
                         rememberNativeLink = false
                         rememberWebLink = false
-                        scope.launch { onCredentialPicked(candidate, shouldLinkApp, hostToLink) }
+                        scope.launch { onCredentialPicked(candidate, shouldLinkApp, hostToLink, domainTrusted) }
                     },
                     modifier = Modifier.testTag("confirm_unverified_autofill_button")
                 ) {
@@ -459,10 +609,10 @@ private fun AutofillAuthScreen(
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it; error = null },
-                    label = { Text("Master Password") },
+                    label = { Text(if (useQuickPin) "Quick PIN (4-8 digits)" else "Master Password") },
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
+                        keyboardType = if (useQuickPin) KeyboardType.NumberPassword else KeyboardType.Password,
                         autoCorrectEnabled = false
                     ),
                     singleLine = true,
@@ -472,6 +622,29 @@ private fun AutofillAuthScreen(
                 )
                 error?.let {
                     Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                if (canQuickPinUnlock) {
+                    TextButton(onClick = { useQuickPin = !useQuickPin; password = ""; error = null }) {
+                        Icon(Icons.Outlined.Pin, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (useQuickPin) "Use Master Password instead" else "Use Quick PIN instead")
+                    }
+                }
+                if (canBiometricUnlock) {
+                    OutlinedButton(
+                        onClick = {
+                            onRequestBiometricUnlock {
+                                scope.launch { partitions = loadCandidatePartitions(domainTrusted) }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("autofill_biometric_button")
+                    ) {
+                        Icon(Icons.Outlined.Fingerprint, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Unlock with Biometrics")
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f)) {
@@ -488,14 +661,20 @@ private fun AutofillAuthScreen(
                                 }
                                 val chars = password.toCharArray()
                                 password = ""
-                                val ok = app.container.vaultRepository.unlockWithMasterPassword(chars)
+                                val ok = if (useQuickPin) {
+                                    app.container.vaultRepository.unlockWithQuickPin(chars)
+                                } else {
+                                    app.container.vaultRepository.unlockWithMasterPassword(chars)
+                                }
                                 if (ok) {
                                     partitions = loadCandidatePartitions(domainTrusted)
                                 } else {
                                     val nextLockoutMs = app.container.vaultRepository.getRemainingUnlockLockoutMillis()
                                     error = if (nextLockoutMs > 0L) {
                                         val secs = ((nextLockoutMs + 999L) / 1000L).coerceAtLeast(1L)
-                                        "Incorrect Master Password. Wait ${secs}s before retrying."
+                                        "Incorrect credentials. Wait ${secs}s before retrying."
+                                    } else if (useQuickPin) {
+                                        "Incorrect Quick PIN."
                                     } else {
                                         "Incorrect Master Password."
                                     }
@@ -588,7 +767,7 @@ private fun AutofillAuthScreen(
                                 AutofillCandidateCard(
                                     item = item,
                                     isVerified = true,
-                                    onClick = { scope.launch { onCredentialPicked(item, false, null) } }
+                                    onClick = { scope.launch { onCredentialPicked(item, false, null, domainTrusted) } }
                                 )
                             }
                         }

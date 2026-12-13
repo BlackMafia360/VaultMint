@@ -54,3 +54,9 @@
 -keep class com.google.mlkit.vision.barcode.** { *; }
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.gms.**
+
+# ZXing QR Code generation & AndroidX Credentials / Autofill
+-keep class com.google.zxing.** { *; }
+-keep class androidx.credentials.** { *; }
+-keep class androidx.autofill.** { *; }
+-dontwarn androidx.credentials.**

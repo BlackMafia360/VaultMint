@@ -1,0 +1,460 @@
+package com.example
+
+import com.example.core.backup.BackupPackageManager
+import com.example.core.backup.CsvImportFormat
+import com.example.core.backup.CsvVaultImporter
+import com.example.core.backup.VaultMintBackupEnvelope
+import com.example.core.backup.VaultPortableExporter
+import com.example.core.crypto.Argon2KdfParams
+import com.example.core.security.BreachCheckClient
+import com.example.core.security.SecurityAuditEngine
+import com.example.data.models.CustomFieldEntry
+import com.example.data.models.DecryptedVaultItem
+import com.example.data.models.PasswordHistoryEntry
+import com.example.data.models.TotpAlgorithm
+import com.example.data.models.VaultCategory
+import com.example.data.models.VaultSecretPayload
+import com.example.features.autofill.AutofillSaveDecision
+import com.example.features.autofill.AutofillSavePlanner
+import com.example.features.autofill.BrowserTrustAllowlist
+import com.example.features.autofill.ExtractedSaveSubmission
+import com.example.ui.components.QrCodePayloadFormatter
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.charset.StandardCharsets
+import java.security.GeneralSecurityException
+
+class PremiumUnitFeaturesTest {
+
+    @Test
+    fun `breach check client hashes sha1 uppercase and parses padded k-anonymity responses`() {
+        val hash = BreachCheckClient.sha1HexUpper("password")
+        assertEquals("5BAA61E4C9B93F3F0682250B6CF8331B7EE68FD8", hash)
+        val prefix = hash.substring(0, 5)
+        val suffix = hash.substring(5)
+
+        val rangeBody = """
+            000111222333444555666777888999AAAAABBBBB:0
+            $suffix:3861493
+            FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF:0
+        """.trimIndent()
+
+        assertEquals(3861493, BreachCheckClient.parseRangeResponse(prefix, rangeBody, hash))
+        assertEquals(
+            0,
+            BreachCheckClient.parseRangeResponse(
+                prefix,
+                "000111222333444555666777888999AAAAABBBBB:0",
+                hash
+            )
+        )
+    }
+
+    @Test
+    fun `security audit engine detects breached weak reused old and missing 2fa items`() {
+        val now = 2_000_000_000_000L
+        val oldTs = now - (200L * 24L * 60L * 60L * 1000L)
+
+        val breachedWeakReusedGithub = DecryptedVaultItem(
+            id = "pw-github",
+            category = VaultCategory.PASSWORD,
+            title = "GitHub",
+            subtitle = "dev@example.test",
+            isFavorite = false,
+            createdAt = oldTs,
+            updatedAt = oldTs,
+            payload = VaultSecretPayload.PasswordAccount(
+                serviceName = "GitHub",
+                email = "dev@example.test",
+                password = "123456",
+                websiteUrl = "https://github.com",
+                passwordUpdatedAt = oldTs
+            )
+        )
+        val reusedStrongPayPal = DecryptedVaultItem(
+            id = "pw-paypal",
+            category = VaultCategory.PASSWORD,
+            title = "PayPal",
+            subtitle = "pay@example.test",
+            isFavorite = false,
+            createdAt = now,
+            updatedAt = now,
+            payload = VaultSecretPayload.PasswordAccount(
+                serviceName = "PayPal",
+                email = "pay@example.test",
+                password = "123456",
+                websiteUrl = "https://www.paypal.com",
+                passwordUpdatedAt = now
+            )
+        )
+        val healthyDiscord = DecryptedVaultItem(
+            id = "pw-discord",
+            category = VaultCategory.PASSWORD,
+            title = "Discord",
+            subtitle = "chat@example.test",
+            isFavorite = false,
+            createdAt = now,
+            updatedAt = now,
+            payload = VaultSecretPayload.PasswordAccount(
+                serviceName = "Discord",
+                email = "chat@example.test",
+                password = "C0rr3ct-H0rse-B@ttery-Staple-99!",
+                websiteUrl = "https://discord.com",
+                passwordUpdatedAt = now
+            )
+        )
+        val paypal2fa = DecryptedVaultItem(
+            id = "totp-paypal",
+            category = VaultCategory.AUTHENTICATOR,
+            title = "PayPal",
+            subtitle = "pay@example.test",
+            isFavorite = false,
+            createdAt = now,
+            updatedAt = now,
+            payload = VaultSecretPayload.AuthenticatorAccount(
+                issuer = "PayPal",
+                accountName = "pay@example.test",
+                secretBase32 = "JBSWY3DPEHPK3PXP"
+            )
+        )
+
+        val report = SecurityAuditEngine.analyze(
+            items = listOf(breachedWeakReusedGithub, reusedStrongPayPal, healthyDiscord, paypal2fa),
+            breachedItemIds = setOf("pw-github"),
+            nowMillis = now
+        )
+
+        assertEquals(3, report.totalPasswordItems)
+        assertEquals(listOf("pw-github"), report.breachedItems.map { it.id })
+        assertEquals(listOf("pw-github", "pw-paypal"), report.weakItems.map { it.id })
+        assertEquals(listOf("pw-github", "pw-paypal"), report.reusedItems.map { it.id })
+        assertEquals(listOf("pw-github"), report.oldPasswordItems.map { it.id })
+        // GitHub and Discord have official 2FA domains without matching 2FA; PayPal has paypal2fa
+        assertEquals(listOf("pw-github", "pw-discord"), report.missing2faItems.map { it.id })
+        assertTrue(report.score < 60)
+    }
+
+    @Test
+    fun `backup v2 preserves bindings folders custom fields history and new categories`() {
+        val items = listOf(
+            DecryptedVaultItem(
+                id = "pw-1",
+                category = VaultCategory.PASSWORD,
+                title = "Portal",
+                subtitle = "alice",
+                isFavorite = true,
+                createdAt = 100L,
+                updatedAt = 200L,
+                payload = VaultSecretPayload.PasswordAccount(
+                    serviceName = "Portal",
+                    username = "alice",
+                    password = "NewStrongPassword!99",
+                    websiteUrl = "https://portal.example.test",
+                    customFields = listOf(CustomFieldEntry("PIN", "4821", isHidden = true)),
+                    passwordUpdatedAt = 200L,
+                    passwordHistory = listOf(PasswordHistoryEntry("OldStrongPassword!11", 100L))
+                )
+            ),
+            DecryptedVaultItem(
+                id = "card-1",
+                category = VaultCategory.BANK_CARD,
+                title = "Travel Visa",
+                subtitle = "•••• 4242",
+                isFavorite = false,
+                createdAt = 100L,
+                updatedAt = 200L,
+                payload = VaultSecretPayload.BankCard(
+                    cardName = "Travel Visa",
+                    cardholderName = "Alice Doe",
+                    cardNumber = "4111111111114242",
+                    expiryMonth = "09",
+                    expiryYear = "2029",
+                    cvv = "812",
+                    pin = "2468"
+                )
+            ),
+            DecryptedVaultItem(
+                id = "wallet-1",
+                category = VaultCategory.CRYPTO_WALLET,
+                title = "Cold Vault",
+                subtitle = "Ethereum",
+                isFavorite = true,
+                createdAt = 100L,
+                updatedAt = 200L,
+                payload = VaultSecretPayload.CryptoWallet(
+                    walletName = "Cold Vault",
+                    network = "Ethereum",
+                    publicAddress = "0x1234abcd",
+                    seedPhrase = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima"
+                )
+            ),
+            DecryptedVaultItem(
+                id = "lic-1",
+                category = VaultCategory.SOFTWARE_LICENSE,
+                title = "JetBrains Pro",
+                subtitle = "dev@example.test",
+                isFavorite = false,
+                createdAt = 100L,
+                updatedAt = 200L,
+                payload = VaultSecretPayload.SoftwareLicense(
+                    productName = "JetBrains Pro",
+                    licenseKey = "JB-9999-XXXX-YYYY",
+                    registeredEmail = "dev@example.test",
+                    edition = "All Products"
+                )
+            ),
+            DecryptedVaultItem(
+                id = "pk-1",
+                category = VaultCategory.PASSKEY,
+                title = "Passkey Site",
+                subtitle = "alice@example.test",
+                isFavorite = false,
+                createdAt = 100L,
+                updatedAt = 200L,
+                payload = VaultSecretPayload.PasskeyCredential(
+                    relyingPartyId = "example.test",
+                    relyingPartyName = "Passkey Site",
+                    userName = "alice@example.test",
+                    userDisplayName = "Alice",
+                    userHandleBase64 = "dXNlcg",
+                    credentialIdBase64 = "Y3JlZC0x",
+                    privateKeyPkcs8Base64 = "cHJpdi0x",
+                    publicKeySpkiBase64 = "cHViLTE",
+                    signCount = 3L
+                )
+            )
+        )
+
+        val appBindings = mapOf("pw-1" to setOf("com.example.app|0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"))
+        val webBindings = mapOf("pw-1" to setOf("sso.example.test"))
+        val folders = setOf("Engineering", "Finance")
+
+        val bytes = BackupPackageManager.createEncryptedBackup(
+            items = items,
+            masterPassword = "MasterBackup!2026".toCharArray(),
+            linkedAppBindings = appBindings,
+            linkedWebBindings = webBindings,
+            customAuthFolders = folders,
+            kdfMemoryKb = Argon2KdfParams.MIN_MEMORY_KB,
+            kdfIterations = 1
+        )
+
+        val envelope = BackupPackageManager.validateEnvelopeFormat(bytes)
+        assertEquals(VaultMintBackupEnvelope.CURRENT_BACKUP_VERSION, envelope.version)
+
+        val preview = BackupPackageManager.decryptAndVerifyBackup(
+            rawBytes = bytes,
+            masterPassword = "MasterBackup!2026".toCharArray()
+        )
+        assertEquals(5, preview.items.size)
+        assertEquals(appBindings, preview.linkedAppBindings)
+        assertEquals(webBindings, preview.linkedWebBindings)
+        assertEquals(folders, preview.customAuthFolders)
+
+        val restoredPw = preview.items.first { it.id == "pw-1" }.payload as VaultSecretPayload.PasswordAccount
+        assertEquals(1, restoredPw.customFields.size)
+        assertEquals("OldStrongPassword!11", restoredPw.passwordHistory.single().password)
+
+        val restoredCard = preview.items.first { it.id == "card-1" }.payload as VaultSecretPayload.BankCard
+        assertEquals("812", restoredCard.cvv)
+
+        val restoredWallet = preview.items.first { it.id == "wallet-1" }.payload as VaultSecretPayload.CryptoWallet
+        assertTrue(restoredWallet.seedPhrase.startsWith("alpha bravo"))
+
+        val restoredLicense = preview.items.first { it.id == "lic-1" }.payload as VaultSecretPayload.SoftwareLicense
+        assertEquals("JB-9999-XXXX-YYYY", restoredLicense.licenseKey)
+
+        val restoredPasskey = preview.items.first { it.id == "pk-1" }.payload as VaultSecretPayload.PasskeyCredential
+        assertEquals(3L, restoredPasskey.signCount)
+
+        // Unsupported version fails
+        val badVer = String(bytes, StandardCharsets.UTF_8).replace("\"version\":2", "\"version\":99").toByteArray()
+        assertThrows(IllegalArgumentException::class.java) {
+            BackupPackageManager.validateEnvelopeFormat(badVer)
+        }
+        // Wrong password still fails authentication
+        assertThrows(GeneralSecurityException::class.java) {
+            BackupPackageManager.decryptAndVerifyBackup(bytes, "WrongMasterPass!1".toCharArray())
+        }
+    }
+
+    @Test
+    fun `portable csv and json exporter roundtrips with csv importer`() {
+        val sampleItems = listOf(
+            DecryptedVaultItem(
+                id = "p-1",
+                category = VaultCategory.PASSWORD,
+                title = "Portal",
+                subtitle = "alice@example.test",
+                isFavorite = true,
+                createdAt = 1L,
+                updatedAt = 2L,
+                payload = VaultSecretPayload.PasswordAccount(
+                    serviceName = "Portal",
+                    email = "alice@example.test",
+                    password = "ExportPass!1",
+                    websiteUrl = "https://portal.example.test",
+                    notes = "Line 1\nLine 2"
+                )
+            ),
+            DecryptedVaultItem(
+                id = "t-1",
+                category = VaultCategory.AUTHENTICATOR,
+                title = "GitHub",
+                subtitle = "octo",
+                isFavorite = false,
+                createdAt = 1L,
+                updatedAt = 2L,
+                payload = VaultSecretPayload.AuthenticatorAccount(
+                    issuer = "GitHub",
+                    accountName = "octo",
+                    secretBase32 = "JBSWY3DPEHPK3PXP",
+                    folderName = "Dev"
+                )
+            ),
+            DecryptedVaultItem(
+                id = "c-1",
+                category = VaultCategory.BANK_CARD,
+                title = "Mastercard",
+                subtitle = "•••• 5555",
+                isFavorite = false,
+                createdAt = 1L,
+                updatedAt = 2L,
+                payload = VaultSecretPayload.BankCard(
+                    cardName = "Mastercard",
+                    cardholderName = "Alice",
+                    cardNumber = "5500111122225555",
+                    expiryMonth = "12",
+                    expiryYear = "2030",
+                    cvv = "901"
+                )
+            )
+        )
+
+        val csvText = String(VaultPortableExporter.exportCsvBytes(sampleItems), StandardCharsets.UTF_8)
+        val parsedCsv = CsvVaultImporter.parseCsv(csvText, nowMillis = 10_000L)
+        assertEquals(CsvImportFormat.GENERIC, parsedCsv.format)
+        assertEquals(1, parsedCsv.passwordCount)
+        assertEquals(1, parsedCsv.authenticatorCount)
+        assertEquals(1, parsedCsv.cardCount)
+
+        val jsonText = String(VaultPortableExporter.exportJsonBytes(sampleItems, nowMillis = 555L), StandardCharsets.UTF_8)
+        val jsonObj = Json.parseToJsonElement(jsonText).jsonObject
+        assertEquals("VaultMint", jsonObj["exportedBy"]?.jsonPrimitive?.content)
+        assertEquals(3, jsonObj["items"]?.jsonArray?.size)
+    }
+
+    @Test
+    fun `qr payload formatter generates escaped wifi strings otpauth uris and zxing matrix`() {
+        val wifi = VaultSecretPayload.WifiNetwork(
+            networkName = "Home;Net:1",
+            password = "P@ss\\word,1",
+            securityType = "WPA2/WPA3"
+        )
+        val wifiPayload = QrCodePayloadFormatter.formatWifiQrPayload(wifi)
+        assertEquals("WIFI:T:WPA;S:Home\\;Net\\:1;P:P@ss\\\\word\\,1;;", wifiPayload)
+
+        val totp = VaultSecretPayload.AuthenticatorAccount(
+            issuer = "GitHub",
+            accountName = "octo@example.test",
+            secretBase32 = "JBSWY3DPEHPK3PXP",
+            algorithm = TotpAlgorithm.SHA256,
+            digits = 8,
+            periodSeconds = 30
+        )
+        val otpUri = QrCodePayloadFormatter.formatOtpAuthUri(totp)
+        assertTrue(otpUri.startsWith("otpauth://totp/"))
+        assertTrue(otpUri.contains("secret=JBSWY3DPEHPK3PXP"))
+        assertTrue(otpUri.contains("algorithm=SHA256"))
+        assertTrue(otpUri.contains("digits=8"))
+
+        val matrix = QrCodePayloadFormatter.generateMatrix(wifiPayload, sizePx = 128)
+        assertEquals(128 * 128, matrix.size)
+        assertTrue(matrix.any { it })
+        assertTrue(matrix.any { !it })
+    }
+
+    @Test
+    fun `autofill save planner creates updates ignores blank and detects up-to-date credentials`() {
+        val existing = DecryptedVaultItem(
+            id = "pw-exist",
+            category = VaultCategory.PASSWORD,
+            title = "Example",
+            subtitle = "alice@example.test",
+            isFavorite = true,
+            createdAt = 1L,
+            updatedAt = 2L,
+            payload = VaultSecretPayload.PasswordAccount(
+                serviceName = "Example",
+                email = "alice@example.test",
+                password = "OldPassword!1",
+                websiteUrl = "https://example.com"
+            )
+        )
+
+        val blankDecision = AutofillSavePlanner.planSaveDecision(
+            existingItems = listOf(existing),
+            submission = ExtractedSaveSubmission("alice@example.test", "", "example.com", "com.android.chrome"),
+            domainTrusted = true,
+            callingCertSha256 = null,
+            linkedAppBindings = emptyMap()
+        )
+        assertTrue(blankDecision is AutofillSaveDecision.IgnoreBlankPassword)
+
+        val unchangedDecision = AutofillSavePlanner.planSaveDecision(
+            existingItems = listOf(existing),
+            submission = ExtractedSaveSubmission("alice@example.test", "OldPassword!1", "example.com", "com.android.chrome"),
+            domainTrusted = true,
+            callingCertSha256 = null,
+            linkedAppBindings = emptyMap()
+        )
+        assertTrue(unchangedDecision is AutofillSaveDecision.AlreadyUpToDate)
+
+        val updateDecision = AutofillSavePlanner.planSaveDecision(
+            existingItems = listOf(existing),
+            submission = ExtractedSaveSubmission("alice@example.test", "NewPassword!2", "login.example.com", "com.android.chrome"),
+            domainTrusted = true,
+            callingCertSha256 = null,
+            linkedAppBindings = emptyMap()
+        ) as AutofillSaveDecision.UpdateExisting
+        assertEquals("pw-exist", updateDecision.existingId)
+        assertEquals("NewPassword!2", updateDecision.payload.password)
+
+        val createDecision = AutofillSavePlanner.planSaveDecision(
+            existingItems = listOf(existing),
+            submission = ExtractedSaveSubmission("bob@newsite.org", "BrandNewPass!3", "app.newsite.org", "com.android.chrome"),
+            domainTrusted = true,
+            callingCertSha256 = null,
+            linkedAppBindings = emptyMap()
+        ) as AutofillSaveDecision.CreateNew
+        assertEquals("bob@newsite.org", createDecision.payload.email)
+        assertEquals("https://app.newsite.org", createDecision.payload.websiteUrl)
+        assertFalse(createDecision.linkNativeApp)
+    }
+
+    @Test
+    fun `browser trust allowlist pins valid verified certs for chrome firefox brave and duckduckgo`() {
+        val verifiedPackages = listOf(
+            "com.android.chrome",
+            "org.mozilla.firefox",
+            "com.brave.browser",
+            "com.duckduckgo.mobile.android"
+        )
+        verifiedPackages.forEach { pkg ->
+            val certs = BrowserTrustAllowlist.PINNED_BROWSER_CERT_SHA256[pkg].orEmpty()
+            assertTrue("Expected non-empty pinned certs for $pkg", certs.isNotEmpty())
+            assertTrue(
+                "All pinned certs for $pkg must be valid 64-char SHA-256 hex",
+                certs.all { BrowserTrustAllowlist.isValidSha256Hex(it) }
+            )
+        }
+        assertFalse(BrowserTrustAllowlist.isValidSha256Hex("REPLACE_WITH_REAL_EDGE_SHA256_CERT_HASH"))
+    }
+}

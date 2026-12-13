@@ -32,7 +32,12 @@ data class StoredVaultCryptoMetadata(
     val wrappedDbKey: EncryptedBlob?,
     val biometricEnabled: Boolean,
     val biometricWrappedDek: EncryptedBlob?,
-    val lastMasterPasswordBootCount: Int
+    val lastMasterPasswordBootCount: Int,
+    val quickPinEnabled: Boolean = false,
+    val quickPinKdfParams: Argon2KdfParams? = null,
+    val quickPinWrappedDek: EncryptedBlob? = null,
+    val backupKdfParams: Argon2KdfParams? = null,
+    val wrappedBackupKey: EncryptedBlob? = null
 )
 
 data class AppSecurityPreferences(
@@ -42,7 +47,10 @@ data class AppSecurityPreferences(
     val requireReauthOnReveal: Boolean = true,
     val clipboardTimeout: ClipboardTimeout = ClipboardTimeout.THIRTY_SECONDS,
     val biometricEnabled: Boolean = false,
-    val screenshotProtectionEnabled: Boolean = true
+    val screenshotProtectionEnabled: Boolean = true,
+    val quickPinEnabled: Boolean = false,
+    val autoCopy2faOnAutofill: Boolean = true,
+    val autoBackupEnabled: Boolean = false
 )
 
 class VaultPreferencesStore(private val context: Context) {
@@ -58,6 +66,18 @@ class VaultPreferencesStore(private val context: Context) {
         val BIOMETRIC_ENABLED = booleanPreferencesKey("biometric_enabled")
         val BIOMETRIC_WRAPPED_DEK_JSON = stringPreferencesKey("biometric_wrapped_dek_json")
         val LAST_MP_BOOT_COUNT = intPreferencesKey("last_mp_boot_count")
+
+        val PIN_ENABLED = booleanPreferencesKey("pin_enabled")
+        val PIN_KDF_PARAMS_JSON = stringPreferencesKey("pin_kdf_params_json")
+        val PIN_WRAPPED_DEK_JSON = stringPreferencesKey("pin_wrapped_dek_json")
+
+        val BACKUP_KDF_PARAMS_JSON = stringPreferencesKey("backup_kdf_params_json")
+        val WRAPPED_BACKUP_KEY_JSON = stringPreferencesKey("wrapped_backup_key_json")
+        val AUTO_BACKUP_ENABLED = booleanPreferencesKey("auto_backup_enabled")
+        val AUTO_COPY_2FA_ON_AUTOFILL = booleanPreferencesKey("auto_copy_2fa_on_autofill")
+
+        val LAST_BREACH_CHECK_TS = longPreferencesKey("last_breach_check_ts")
+        val BREACHED_ITEM_IDS = stringSetPreferencesKey("breached_item_ids")
 
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val AUTO_LOCK_SECONDS = longPreferencesKey("auto_lock_seconds")
@@ -112,8 +132,19 @@ class VaultPreferencesStore(private val context: Context) {
             requireReauthOnReveal = prefs[Keys.REQUIRE_REAUTH_ON_REVEAL] ?: true,
             clipboardTimeout = clipboardTimeout,
             biometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: false,
-            screenshotProtectionEnabled = prefs[Keys.SCREENSHOT_PROTECTION_ENABLED] ?: true
+            screenshotProtectionEnabled = prefs[Keys.SCREENSHOT_PROTECTION_ENABLED] ?: true,
+            quickPinEnabled = prefs[Keys.PIN_ENABLED] ?: false,
+            autoCopy2faOnAutofill = prefs[Keys.AUTO_COPY_2FA_ON_AUTOFILL] ?: true,
+            autoBackupEnabled = prefs[Keys.AUTO_BACKUP_ENABLED] ?: false
         )
+    }
+
+    val breachedItemIds: Flow<Set<String>> = context.vaultDataStore.data.map { prefs ->
+        prefs[Keys.BREACHED_ITEM_IDS].orEmpty()
+    }
+
+    val lastBreachCheckTimestamp: Flow<Long?> = context.vaultDataStore.data.map { prefs ->
+        prefs[Keys.LAST_BREACH_CHECK_TS]
     }
 
     val backupStatus: Flow<VaultBackupStatus> = context.vaultDataStore.data.map { prefs ->
@@ -299,7 +330,20 @@ class VaultPreferencesStore(private val context: Context) {
             biometricWrappedDek = prefs[Keys.BIOMETRIC_WRAPPED_DEK_JSON]?.let {
                 runCatching { json.decodeFromString<EncryptedBlob>(it) }.getOrNull()
             },
-            lastMasterPasswordBootCount = prefs[Keys.LAST_MP_BOOT_COUNT] ?: -2
+            lastMasterPasswordBootCount = prefs[Keys.LAST_MP_BOOT_COUNT] ?: -2,
+            quickPinEnabled = prefs[Keys.PIN_ENABLED] ?: false,
+            quickPinKdfParams = prefs[Keys.PIN_KDF_PARAMS_JSON]?.let {
+                runCatching { json.decodeFromString<Argon2KdfParams>(it) }.getOrNull()
+            },
+            quickPinWrappedDek = prefs[Keys.PIN_WRAPPED_DEK_JSON]?.let {
+                runCatching { json.decodeFromString<EncryptedBlob>(it) }.getOrNull()
+            },
+            backupKdfParams = prefs[Keys.BACKUP_KDF_PARAMS_JSON]?.let {
+                runCatching { json.decodeFromString<Argon2KdfParams>(it) }.getOrNull()
+            },
+            wrappedBackupKey = prefs[Keys.WRAPPED_BACKUP_KEY_JSON]?.let {
+                runCatching { json.decodeFromString<EncryptedBlob>(it) }.getOrNull()
+            }
         )
     }
 
@@ -434,6 +478,98 @@ class VaultPreferencesStore(private val context: Context) {
         context.vaultDataStore.edit { prefs ->
             val current = prefs[Keys.CUSTOM_AUTH_FOLDERS].orEmpty()
             prefs[Keys.CUSTOM_AUTH_FOLDERS] = current - clean
+        }
+    }
+
+    suspend fun saveQuickPin(kdfParams: Argon2KdfParams, wrappedDek: EncryptedBlob) {
+        context.vaultDataStore.edit { prefs ->
+            prefs[Keys.PIN_ENABLED] = true
+            prefs[Keys.PIN_KDF_PARAMS_JSON] = json.encodeToString(kdfParams)
+            prefs[Keys.PIN_WRAPPED_DEK_JSON] = json.encodeToString(wrappedDek)
+        }
+    }
+
+    suspend fun clearQuickPin() {
+        context.vaultDataStore.edit { prefs ->
+            prefs[Keys.PIN_ENABLED] = false
+            prefs.remove(Keys.PIN_KDF_PARAMS_JSON)
+            prefs.remove(Keys.PIN_WRAPPED_DEK_JSON)
+        }
+    }
+
+    suspend fun saveWrappedBackupKey(kdfParams: Argon2KdfParams, wrappedBackupKey: EncryptedBlob) {
+        context.vaultDataStore.edit { prefs ->
+            prefs[Keys.BACKUP_KDF_PARAMS_JSON] = json.encodeToString(kdfParams)
+            prefs[Keys.WRAPPED_BACKUP_KEY_JSON] = json.encodeToString(wrappedBackupKey)
+        }
+    }
+
+    suspend fun clearWrappedBackupKey() {
+        context.vaultDataStore.edit { prefs ->
+            prefs.remove(Keys.BACKUP_KDF_PARAMS_JSON)
+            prefs.remove(Keys.WRAPPED_BACKUP_KEY_JSON)
+        }
+    }
+
+    suspend fun setAutoBackupEnabled(enabled: Boolean) {
+        context.vaultDataStore.edit { prefs ->
+            prefs[Keys.AUTO_BACKUP_ENABLED] = enabled
+        }
+    }
+
+    suspend fun getAutoBackupEnabled(): Boolean =
+        context.vaultDataStore.data.first()[Keys.AUTO_BACKUP_ENABLED] ?: false
+
+    suspend fun setAutoCopy2faOnAutofill(enabled: Boolean) {
+        context.vaultDataStore.edit { prefs ->
+            prefs[Keys.AUTO_COPY_2FA_ON_AUTOFILL] = enabled
+        }
+    }
+
+    suspend fun getAutoCopy2faOnAutofill(): Boolean =
+        context.vaultDataStore.data.first()[Keys.AUTO_COPY_2FA_ON_AUTOFILL] ?: true
+
+    suspend fun saveBreachCheckResults(breachedIds: Set<String>, checkedAtMillis: Long) {
+        context.vaultDataStore.edit { prefs ->
+            prefs[Keys.BREACHED_ITEM_IDS] = breachedIds
+            prefs[Keys.LAST_BREACH_CHECK_TS] = checkedAtMillis
+        }
+    }
+
+    suspend fun getCustomAuthFoldersOnce(): Set<String> =
+        context.vaultDataStore.data.first()[Keys.CUSTOM_AUTH_FOLDERS].orEmpty()
+
+    suspend fun restoreBackupMetadata(
+        appBindings: Map<String, Set<String>>,
+        webBindings: Map<String, Set<String>>,
+        folders: Set<String>,
+        replaceExisting: Boolean
+    ) {
+        context.vaultDataStore.edit { prefs ->
+            if (appBindings.isNotEmpty() || replaceExisting) {
+                val existingApp = if (replaceExisting) emptyMap() else decodeBindingMap(prefs[Keys.LINKED_APP_BINDINGS_JSON])
+                val mergedApp = existingApp.toMutableMap()
+                appBindings.forEach { (id, bindings) ->
+                    val combined = (mergedApp[id].orEmpty() + bindings).filter { it.contains('|') }.toList()
+                    if (combined.isNotEmpty()) mergedApp[id] = combined.toSet()
+                }
+                val encodedApp = mergedApp.mapValues { it.value.toList() }
+                prefs[Keys.LINKED_APP_BINDINGS_JSON] = json.encodeToString(encodedApp)
+            }
+            if (webBindings.isNotEmpty() || replaceExisting) {
+                val existingWeb = if (replaceExisting) emptyMap() else decodeBindingMap(prefs[Keys.LINKED_WEB_BINDINGS_JSON])
+                val mergedWeb = existingWeb.toMutableMap()
+                webBindings.forEach { (id, hosts) ->
+                    val combined = (mergedWeb[id].orEmpty() + hosts).filter { it.isNotBlank() }.toList()
+                    if (combined.isNotEmpty()) mergedWeb[id] = combined.toSet()
+                }
+                val encodedWeb = mergedWeb.mapValues { it.value.toList() }
+                prefs[Keys.LINKED_WEB_BINDINGS_JSON] = json.encodeToString(encodedWeb)
+            }
+            if (folders.isNotEmpty() || replaceExisting) {
+                val existingFolders = if (replaceExisting) emptySet() else prefs[Keys.CUSTOM_AUTH_FOLDERS].orEmpty()
+                prefs[Keys.CUSTOM_AUTH_FOLDERS] = (existingFolders + folders).filter { it.isNotBlank() }.toSet()
+            }
         }
     }
 }
