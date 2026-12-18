@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.app.assist.AssistStructure
 import android.content.Intent
 import android.os.Build
+import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
@@ -93,8 +94,17 @@ object AssistStructureParser {
         "hidden", "submit", "button", "checkbox", "radio", "reset", "file", "image", "search"
     )
 
+    private val TOKEN_SPLIT_REGEX = Regex("[^a-z0-9]+")
+    private val PASSWORD_TOKENS = setOf("pwd", "passwd", "pass", "userpass", "loginpass", "passphrase")
+
     private fun containsEmailToken(value: String): Boolean =
         value.contains("email") || value.contains("e-mail")
+
+    private fun containsPasswordToken(value: String): Boolean {
+        if (value.isEmpty()) return false
+        if (value.contains("password") || value.contains("passwd")) return true
+        return value.split(TOKEN_SPLIT_REGEX).any { it in PASSWORD_TOKENS }
+    }
 
     internal data class NodeClassification(
         val isOtp: Boolean,
@@ -135,16 +145,16 @@ object AssistStructureParser {
             }
 
         val isPassword = !isOtp && (
-            normHints.any { it.contains("password") } ||
+            normHints.any { containsPasswordToken(it) } ||
                 isPasswordInputType(inputType) ||
-                normId.contains("password") ||
-                normHint.contains("password") ||
+                containsPasswordToken(normId) ||
+                containsPasswordToken(normHint) ||
                 (isHtmlInput && (
                     htmlType == "password" ||
-                        htmlAutocomplete.contains("password") ||
-                        htmlName.contains("password") ||
-                        htmlId.contains("password") ||
-                        htmlPlaceholder.contains("password")
+                        containsPasswordToken(htmlAutocomplete) ||
+                        containsPasswordToken(htmlName) ||
+                        containsPasswordToken(htmlId) ||
+                        containsPasswordToken(htmlPlaceholder)
                     ))
             )
 
@@ -361,6 +371,7 @@ class VaultMintAutofillService : AutofillService() {
                 // Still register SaveInfo while locked so creating/submitting a new login on Chrome/apps
                 // triggers Android's Save prompt and delegates to AutofillSaveActivity for unlock + save.
                 attachSaveInfoIfApplicable(lockedResponseBuilder, fields)
+                lockedResponseBuilder.setClientState(buildClientStateBundle(fields))
                 callback.onSuccess(lockedResponseBuilder.build())
                 return@launch
             }
@@ -511,6 +522,9 @@ class VaultMintAutofillService : AutofillService() {
             if (datasetCount == 0 && !hasSaveInfo) {
                 callback.onSuccess(null)
             } else {
+                if (hasSaveInfo) {
+                    responseBuilder.setClientState(buildClientStateBundle(fields))
+                }
                 callback.onSuccess(responseBuilder.build())
             }
         }
@@ -525,110 +539,193 @@ class VaultMintAutofillService : AutofillService() {
             return
         }
 
-        val submission = AutofillSavePlanner.extractSubmissionFromContexts(contexts)
-        if (submission.password.isBlank()) {
+        val clientState = request.clientState
+        val trackedUsernameId = clientState?.getAutofillIdExtra(EXTRA_STATE_USERNAME_ID)
+        val trackedPasswordIds = clientState?.getAutofillIdListExtra(EXTRA_STATE_PASSWORD_IDS).orEmpty()
+        val trackedWebDomain = clientState?.getString(EXTRA_STATE_WEB_DOMAIN)
+
+        val submission = AutofillSavePlanner.extractSubmissionFromContexts(
+            contexts = contexts,
+            trackedUsernameId = trackedUsernameId,
+            trackedPasswordIds = trackedPasswordIds,
+            trackedWebDomain = trackedWebDomain
+        )
+
+        val hasLoginFormContext = submission.hasPasswordField ||
+            submission.password.isNotBlank() ||
+            (submission.username.isNotBlank() && !submission.webDomain.isNullOrBlank())
+
+        if (!hasLoginFormContext) {
             callback.onSuccess()
             return
         }
 
         serviceScope.launch {
-            val isInitialized = app.container.vaultRepository.isVaultInitialized()
-            if (!isInitialized) {
-                callback.onSuccess()
-                return@launch
-            }
-
-            val userTrustedBrowsers = app.container.preferencesStore.getTrustedBrowserCerts()
-            val domainTrusted = !submission.webDomain.isNullOrBlank() &&
-                BrowserTrustAllowlist.isTrustedBrowser(
-                    context = this@VaultMintAutofillService,
-                    packageName = submission.packageName,
-                    userTrustedBindings = userTrustedBrowsers
-                )
-            val callingCertSha256 = BrowserTrustAllowlist.getPackageSigningCertSha256(
-                this@VaultMintAutofillService,
-                submission.packageName
-            )
-
-            if (!app.container.sessionManager.isUnlocked()) {
-                val saveIntent = Intent(this@VaultMintAutofillService, AutofillSaveActivity::class.java).apply {
-                    putExtra(AutofillSaveActivity.EXTRA_USERNAME, submission.username)
-                    putExtra(AutofillSaveActivity.EXTRA_PASSWORD, submission.password)
-                    putExtra(AutofillSaveActivity.EXTRA_DOMAIN, submission.webDomain.orEmpty())
-                    putExtra(AutofillSaveActivity.EXTRA_DOMAIN_TRUSTED, domainTrusted)
-                    putExtra(AutofillSaveActivity.EXTRA_PACKAGE, submission.packageName.orEmpty())
-                    putExtra(AutofillSaveActivity.EXTRA_CERT_SHA256, callingCertSha256.orEmpty())
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    val flags = PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_MUTABLE
-                    val pendingIntent = PendingIntent.getActivity(
-                        this@VaultMintAutofillService,
-                        REQUEST_CODE_SAVE_CONFIRM,
-                        saveIntent,
-                        flags
-                    )
-                    callback.onSuccess(pendingIntent.intentSender)
-                } else {
-                    saveIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    runCatching { startActivity(saveIntent) }
+            try {
+                val isInitialized = app.container.vaultRepository.isVaultInitialized()
+                if (!isInitialized) {
                     callback.onSuccess()
+                    return@launch
                 }
-                return@launch
-            }
 
-            val existingItems = app.container.vaultRepository.getAllDecryptedItems()
-            val linkedBindings = app.container.preferencesStore.getLinkedAppBindings()
-            val decision = AutofillSavePlanner.planSaveDecision(
-                existingItems = existingItems,
-                submission = submission,
-                domainTrusted = domainTrusted,
-                callingCertSha256 = callingCertSha256,
-                linkedAppBindings = linkedBindings
+                val userTrustedBrowsers = app.container.preferencesStore.getTrustedBrowserCerts()
+                val domainTrusted = !submission.webDomain.isNullOrBlank() &&
+                    BrowserTrustAllowlist.isTrustedBrowser(
+                        context = this@VaultMintAutofillService,
+                        packageName = submission.packageName,
+                        userTrustedBindings = userTrustedBrowsers
+                    )
+                val callingCertSha256 = BrowserTrustAllowlist.getPackageSigningCertSha256(
+                    this@VaultMintAutofillService,
+                    submission.packageName
+                )
+
+                // Always route to AutofillSaveActivity when:
+                // - Vault is locked, OR
+                // - Browser stripped/masked the password in compatibility mode, OR
+                // - A web domain is present from an untrusted/unreviewed browser certificate
+                val needsInteractiveConfirm = !app.container.sessionManager.isUnlocked() ||
+                    submission.password.isBlank() ||
+                    (!domainTrusted && !submission.webDomain.isNullOrBlank())
+
+                if (needsInteractiveConfirm) {
+                    launchSaveActivity(
+                        callback = callback,
+                        submission = submission,
+                        domainTrusted = domainTrusted,
+                        callingCertSha256 = callingCertSha256
+                    )
+                    return@launch
+                }
+
+                val existingItems = app.container.vaultRepository.getAllDecryptedItems()
+                val linkedBindings = app.container.preferencesStore.getLinkedAppBindings()
+                val decision = AutofillSavePlanner.planSaveDecision(
+                    existingItems = existingItems,
+                    submission = submission,
+                    domainTrusted = domainTrusted,
+                    callingCertSha256 = callingCertSha256,
+                    linkedAppBindings = linkedBindings
+                )
+
+                when (decision) {
+                    is AutofillSaveDecision.CreateNew -> {
+                        val savedId = app.container.vaultRepository.saveItem(
+                            id = null,
+                            payload = decision.payload,
+                            isFavorite = false
+                        )
+                        if (decision.linkNativeApp &&
+                            !submission.packageName.isNullOrBlank() &&
+                            !callingCertSha256.isNullOrBlank()
+                        ) {
+                            app.container.preferencesStore.addLinkedAppBinding(
+                                itemId = savedId,
+                                packageName = submission.packageName,
+                                certSha256 = callingCertSha256
+                            )
+                        }
+                        AutoBackupTrigger.scheduleIfEnabled(app)
+                        postToast("Saved ${decision.payload.serviceName} to VaultMint")
+                    }
+                    is AutofillSaveDecision.UpdateExisting -> {
+                        app.container.vaultRepository.saveItem(
+                            id = decision.existingId,
+                            payload = decision.payload,
+                            isFavorite = decision.isFavorite
+                        )
+                        if (decision.linkNativeApp &&
+                            !submission.packageName.isNullOrBlank() &&
+                            !callingCertSha256.isNullOrBlank()
+                        ) {
+                            app.container.preferencesStore.addLinkedAppBinding(
+                                itemId = decision.existingId,
+                                packageName = submission.packageName,
+                                certSha256 = callingCertSha256
+                            )
+                        }
+                        AutoBackupTrigger.scheduleIfEnabled(app)
+                        postToast("Updated password for ${decision.payload.serviceName}")
+                    }
+                    AutofillSaveDecision.AlreadyUpToDate,
+                    AutofillSaveDecision.IgnoreBlankPassword -> Unit
+                }
+                callback.onSuccess()
+            } catch (_: IllegalStateException) {
+                val callingCertSha256 = BrowserTrustAllowlist.getPackageSigningCertSha256(
+                    this@VaultMintAutofillService,
+                    submission.packageName
+                )
+                launchSaveActivity(
+                    callback = callback,
+                    submission = submission,
+                    domainTrusted = false,
+                    callingCertSha256 = callingCertSha256
+                )
+            } catch (_: Throwable) {
+                callback.onSuccess()
+            }
+        }
+    }
+
+    private fun launchSaveActivity(
+        callback: SaveCallback,
+        submission: ExtractedSaveSubmission,
+        domainTrusted: Boolean,
+        callingCertSha256: String?
+    ) {
+        val saveIntent = Intent(this@VaultMintAutofillService, AutofillSaveActivity::class.java).apply {
+            putExtra(AutofillSaveActivity.EXTRA_USERNAME, submission.username)
+            putExtra(AutofillSaveActivity.EXTRA_PASSWORD, submission.password)
+            putExtra(AutofillSaveActivity.EXTRA_DOMAIN, submission.webDomain.orEmpty())
+            putExtra(AutofillSaveActivity.EXTRA_DOMAIN_TRUSTED, domainTrusted)
+            putExtra(AutofillSaveActivity.EXTRA_PACKAGE, submission.packageName.orEmpty())
+            putExtra(AutofillSaveActivity.EXTRA_CERT_SHA256, callingCertSha256.orEmpty())
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val pendingIntent = PendingIntent.getActivity(
+                this@VaultMintAutofillService,
+                REQUEST_CODE_SAVE_CONFIRM,
+                saveIntent,
+                flags
             )
-
-            when (decision) {
-                is AutofillSaveDecision.CreateNew -> {
-                    val savedId = app.container.vaultRepository.saveItem(
-                        id = null,
-                        payload = decision.payload,
-                        isFavorite = false
-                    )
-                    if (decision.linkNativeApp &&
-                        !submission.packageName.isNullOrBlank() &&
-                        !callingCertSha256.isNullOrBlank()
-                    ) {
-                        app.container.preferencesStore.addLinkedAppBinding(
-                            itemId = savedId,
-                            packageName = submission.packageName,
-                            certSha256 = callingCertSha256
-                        )
-                    }
-                    AutoBackupTrigger.scheduleIfEnabled(app)
-                    postToast("Saved ${decision.payload.serviceName} to VaultMint")
-                }
-                is AutofillSaveDecision.UpdateExisting -> {
-                    app.container.vaultRepository.saveItem(
-                        id = decision.existingId,
-                        payload = decision.payload,
-                        isFavorite = decision.isFavorite
-                    )
-                    if (decision.linkNativeApp &&
-                        !submission.packageName.isNullOrBlank() &&
-                        !callingCertSha256.isNullOrBlank()
-                    ) {
-                        app.container.preferencesStore.addLinkedAppBinding(
-                            itemId = decision.existingId,
-                            packageName = submission.packageName,
-                            certSha256 = callingCertSha256
-                        )
-                    }
-                    AutoBackupTrigger.scheduleIfEnabled(app)
-                    postToast("Updated password for ${decision.payload.serviceName}")
-                }
-                AutofillSaveDecision.AlreadyUpToDate,
-                AutofillSaveDecision.IgnoreBlankPassword -> Unit
-            }
+            callback.onSuccess(pendingIntent.intentSender)
+        } else {
+            saveIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { startActivity(saveIntent) }
             callback.onSuccess()
+        }
+    }
+
+    private fun buildClientStateBundle(fields: ParsedAutofillFields): Bundle {
+        return Bundle().apply {
+            fields.usernameId?.let { putParcelable(EXTRA_STATE_USERNAME_ID, it) }
+            val pwIds = fields.effectivePasswordIds()
+            if (pwIds.isNotEmpty()) {
+                putParcelableArrayList(EXTRA_STATE_PASSWORD_IDS, ArrayList(pwIds))
+            }
+            fields.webDomain?.takeIf { it.isNotBlank() }?.let {
+                putString(EXTRA_STATE_WEB_DOMAIN, it)
+            }
+        }
+    }
+
+    private fun Bundle.getAutofillIdExtra(key: String): AutofillId? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            getParcelable(key, AutofillId::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            getParcelable(key)
+        }
+    }
+
+    private fun Bundle.getAutofillIdListExtra(key: String): List<AutofillId> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            getParcelableArrayList(key, AutofillId::class.java).orEmpty()
+        } else {
+            @Suppress("DEPRECATION")
+            getParcelableArrayList<AutofillId>(key).orEmpty()
         }
     }
 
@@ -833,6 +930,9 @@ class VaultMintAutofillService : AutofillService() {
         internal const val REQUEST_CODE_PICKER_OTP = 1003
         internal const val REQUEST_CODE_INLINE_ATTRIBUTION = 1004
         internal const val REQUEST_CODE_SAVE_CONFIRM = 1005
+        internal const val EXTRA_STATE_USERNAME_ID = "client_state_username_id"
+        internal const val EXTRA_STATE_PASSWORD_IDS = "client_state_password_ids"
+        internal const val EXTRA_STATE_WEB_DOMAIN = "client_state_web_domain"
 
         internal fun buildSaveInfo(
             fields: ParsedAutofillFields,

@@ -9,6 +9,7 @@ import com.example.domain.repository.category
 import com.example.domain.repository.nonSecretDisplayMetadata
 import com.example.features.authenticator.Base32Codec
 import com.example.features.authenticator.OtpAuthUriParser
+import com.example.features.vault.CookieParserHelper
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
@@ -36,7 +37,8 @@ data class CsvImportPreview(
     val personalInfoCount: Int = 0,
     val cardCount: Int = 0,
     val cryptoCount: Int = 0,
-    val licenseCount: Int = 0
+    val licenseCount: Int = 0,
+    val cookieCount: Int = 0
 )
 
 object CsvVaultImporter {
@@ -165,6 +167,7 @@ object CsvVaultImporter {
         var cardCount = 0
         var cryptoCount = 0
         var licenseCount = 0
+        var cookieCount = 0
         var skippedRows = 0
 
         for (rowIdx in 1 until rows.size) {
@@ -190,6 +193,7 @@ object CsvVaultImporter {
                         VaultCategory.BANK_CARD -> cardCount++
                         VaultCategory.CRYPTO_WALLET -> cryptoCount++
                         VaultCategory.SOFTWARE_LICENSE -> licenseCount++
+                        VaultCategory.COOKIE -> cookieCount++
                         VaultCategory.PASSKEY -> Unit
                     }
                 }
@@ -213,7 +217,8 @@ object CsvVaultImporter {
             personalInfoCount = personalInfoCount,
             cardCount = cardCount,
             cryptoCount = cryptoCount,
-            licenseCount = licenseCount
+            licenseCount = licenseCount,
+            cookieCount = cookieCount
         )
     }
 
@@ -332,7 +337,8 @@ object CsvVaultImporter {
         val hasWifiCol = "ssid" in keys || "network_name" in keys || "wifi_password" in keys
         val hasApiCol = "api_key" in keys || "access_token" in keys || "endpoint_url" in keys
         val hasRecoveryCol = "recovery_codes" in keys || "backup_codes" in keys
-        if (hasWifiCol || hasApiCol || hasRecoveryCol) {
+        val hasCookieCol = "cookies" in keys || "cookies_data" in keys
+        if (hasWifiCol || hasApiCol || hasRecoveryCol || hasCookieCol) {
             return CsvImportFormat.GENERIC
         }
 
@@ -512,6 +518,43 @@ object CsvVaultImporter {
                 expiryYear = parsedYear,
                 cvv = parsedCvv,
                 pin = parsedPin,
+                notes = remainingNoteLines.joinToString("\n")
+            )
+            return listOf(buildItem(payload, isFavorite = isFavorite, nowMillis = nowMillis))
+        }
+
+        // 4c. Website Cookies
+        val rawCookiesCol = row.valueFor(headerIndex, "cookies", "cookies_data", "cookie").trim()
+        if (rawType in COOKIE_TYPE_NAMES || (rawType.isEmpty() && rawCookiesCol.isNotEmpty())) {
+            val cookiesPayload = rawCookiesCol.ifBlank { rawPassword.trim() }.ifBlank { rawNote }
+            if (rawName.isBlank() && cookiesPayload.isBlank()) return emptyList()
+            val parsedSummary = CookieParserHelper.parse(cookiesPayload)
+            var parsedExpiry = row.valueFor(headerIndex, "expires", "expires_at", "expiry").trim()
+            val remainingNoteLines = mutableListOf<String>()
+            if (rawCookiesCol.isNotBlank() || rawPassword.isNotBlank()) {
+                rawNote.lines().forEach { line ->
+                    val trimmedLine = line.trim()
+                    if (parsedExpiry.isBlank() && trimmedLine.startsWith("Expires:", ignoreCase = true)) {
+                        parsedExpiry = trimmedLine.substringAfter(':').trim()
+                    } else if (trimmedLine.isNotEmpty()) {
+                        remainingNoteLines += trimmedLine
+                    }
+                }
+            }
+            val effectiveUrl = rawUrl.ifBlank {
+                parsedSummary.primaryDomain.takeIf { it.isNotBlank() }?.let { "https://$it" }.orEmpty()
+            }
+            val effectiveService = rawName
+                .ifBlank { CookieParserHelper.inferServiceName(effectiveUrl) }
+                .ifBlank { "Imported Cookies" }
+            val effectiveFormat = rawFolder.ifBlank { parsedSummary.formatLabel }
+            val payload = VaultSecretPayload.CookieSession(
+                serviceName = effectiveService,
+                websiteUrl = effectiveUrl,
+                accountLabel = rawUser.ifBlank { rawEmail },
+                cookiesData = cookiesPayload,
+                formatLabel = effectiveFormat,
+                expiresAt = parsedExpiry.ifBlank { parsedSummary.earliestExpiryIso },
                 notes = remainingNoteLines.joinToString("\n")
             )
             return listOf(buildItem(payload, isFavorite = isFavorite, nowMillis = nowMillis))
@@ -1021,6 +1064,7 @@ object CsvVaultImporter {
     private val API_TYPE_NAMES = setOf("api", "api_key", "apikey", "token", "sshkey", "ssh_key")
     private val PERSONAL_TYPE_NAMES = setOf("identity", "personal", "personal_info", "personal info")
     private val CARD_TYPE_NAMES = setOf("card", "bank_card", "bank card", "credit_card", "credit card", "payment_card")
+    private val COOKIE_TYPE_NAMES = setOf("cookie", "cookies", "session_cookie", "session_cookies", "website_cookies")
     private val NOTE_TYPE_NAMES = setOf("note", "secure_note", "securenote", "secure note")
     private val TOTP_TYPE_NAMES = setOf("totp", "2fa", "authenticator", "otp")
 }

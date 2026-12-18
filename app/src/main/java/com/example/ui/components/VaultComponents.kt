@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Cookie
 import androidx.compose.material.icons.outlined.CreditCard
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FileUpload
@@ -78,6 +79,7 @@ fun VaultCategory.icon(): ImageVector = when (this) {
     VaultCategory.SOFTWARE_LICENSE -> Icons.Outlined.WorkspacePremium
     VaultCategory.RECOVERY_CODES -> Icons.Outlined.Restore
     VaultCategory.API_KEY -> Icons.Outlined.Key
+    VaultCategory.COOKIE -> Icons.Outlined.Cookie
     VaultCategory.SECURE_NOTE -> Icons.Outlined.Description
     VaultCategory.WIFI -> Icons.Outlined.Wifi
     VaultCategory.PERSONAL_INFO -> Icons.Outlined.Badge
@@ -93,6 +95,7 @@ fun VaultCategory.accentColor(): Color = when (this) {
     VaultCategory.SOFTWARE_LICENSE -> MaterialTheme.colorScheme.primary
     VaultCategory.RECOVERY_CODES -> MaterialTheme.colorScheme.tertiary
     VaultCategory.API_KEY -> MaterialTheme.colorScheme.primary
+    VaultCategory.COOKIE -> MaterialTheme.colorScheme.secondary
     VaultCategory.SECURE_NOTE -> MaterialTheme.colorScheme.secondary
     VaultCategory.WIFI -> MaterialTheme.colorScheme.tertiary
     VaultCategory.PERSONAL_INFO -> MaterialTheme.colorScheme.primary
@@ -482,6 +485,12 @@ fun CsvImportConfirmationDialog(
                         if (preview.licenseCount > 0) {
                             Text(
                                 "• ${preview.licenseCount} Software license(s) → Vault → Licenses",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        if (preview.cookieCount > 0) {
+                            Text(
+                                "• ${preview.cookieCount} Cookie session(s) → Vault → Cookies",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }

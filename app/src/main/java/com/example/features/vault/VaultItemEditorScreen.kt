@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -17,12 +18,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.Cookie
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -132,6 +135,7 @@ fun VaultItemEditorScreen(
     var showSeedSecret by remember { mutableStateOf(false) }
     var showPrivateKeySecret by remember { mutableStateOf(false) }
     var showLicenseKeySecret by remember { mutableStateOf(false) }
+    var showCookiesSecret by remember { mutableStateOf(false) }
 
     val secretKeyboardOptions = remember {
         KeyboardOptions(
@@ -233,6 +237,11 @@ fun VaultItemEditorScreen(
                         f1 = p.title; f2 = p.fullName; f3 = p.email; f4 = p.phone; f5 = p.address; f6 = p.additionalInfo
                         customFields = p.customFields
                     }
+                    is VaultSecretPayload.CookieSession -> {
+                        f1 = p.serviceName; f2 = p.accountLabel; f3 = p.websiteUrl
+                        f4 = p.cookiesData; f5 = p.formatLabel.ifBlank { "JSON / Netscape" }
+                        f6 = p.notes; f8 = p.expiresAt; customFields = p.customFields
+                    }
                 }
             } else {
                 errorMessage = "Could not load item. Try unlocking the vault again."
@@ -244,6 +253,8 @@ fun VaultItemEditorScreen(
             f7 = "Development"
         } else if (initialCategory == VaultCategory.AUTHENTICATOR) {
             f7 = ""
+        } else if (initialCategory == VaultCategory.COOKIE) {
+            f5 = "JSON / Netscape"
         }
     }
 
@@ -355,8 +366,27 @@ fun VaultItemEditorScreen(
                                 category = cat
                                 errorMessage = null
                                 f1 = ""; f2 = if (cat == VaultCategory.WIFI) "WPA2/WPA3" else ""
-                                f3 = ""; f4 = ""; f5 = ""; f6 = ""; f8 = ""
+                                f3 = ""; f4 = ""
+                                f5 = if (cat == VaultCategory.COOKIE) "JSON / Netscape" else ""
+                                f6 = ""; f8 = ""
                                 customFields = emptyList()
+                                existingRecoveryEntries = emptyList()
+                                existingPasswordUpdatedAt = 0L
+                                existingPasswordHistory = emptyList()
+                                existingPasskeyPayload = null
+                                showPasswordSecret = false
+                                showTotpSecret = false
+                                showApiKeySecret = false
+                                showAccessTokenSecret = false
+                                showApiSecret = false
+                                showWifiSecret = false
+                                showCardSecret = false
+                                showCvvSecret = false
+                                showPinSecret = false
+                                showSeedSecret = false
+                                showPrivateKeySecret = false
+                                showLicenseKeySecret = false
+                                showCookiesSecret = false
                                 f7 = when (cat) {
                                     VaultCategory.API_KEY -> "Development"
                                     VaultCategory.SECURE_NOTE -> "Private"
@@ -805,6 +835,115 @@ fun VaultItemEditorScreen(
                         onUserActivity = onUserActivity
                     )
                 }
+
+                VaultCategory.COOKIE -> {
+                    val cookiePreview = remember(f4) { CookieParserHelper.parse(f4) }
+                    OutlinedTextField(
+                        value = f1,
+                        onValueChange = { onUserActivity(); f1 = it },
+                        label = { Text("Service / Website Name *") },
+                        placeholder = { Text("e.g., Reddit Alt #2") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("editor_cookie_service")
+                    )
+                    OutlinedTextField(
+                        value = f3,
+                        onValueChange = { onUserActivity(); f3 = it },
+                        label = { Text("Website URL / Domain") },
+                        placeholder = { Text("https://example.com") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("editor_cookie_url")
+                    )
+                    OutlinedTextField(
+                        value = f2,
+                        onValueChange = { onUserActivity(); f2 = it },
+                        label = { Text("Account Label / Tag") },
+                        placeholder = { Text("e.g., Secondary #1") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = f4,
+                        onValueChange = { onUserActivity(); f4 = it },
+                        label = { Text("Cookies Payload (JSON / cookies.txt / Header) *") },
+                        placeholder = { Text("Paste exported cookies JSON, Netscape cookies.txt, or key=value; header...") },
+                        visualTransformation = if (showCookiesSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = secretKeyboardOptions,
+                        trailingIcon = {
+                            IconButton(onClick = { showCookiesSecret = !showCookiesSecret }) {
+                                Icon(
+                                    imageVector = if (showCookiesSecret) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = if (showCookiesSecret) "Hide cookies" else "Reveal cookies"
+                                )
+                            }
+                        },
+                        supportingText = {
+                            Text(
+                                if (cookiePreview.cookieCount > 0) {
+                                    "Detected: ${cookiePreview.formatLabel} • ${cookiePreview.cookieCount} cookie(s)"
+                                } else {
+                                    "Encrypted offline inside VaultMint. Best used for secondary accounts exported from Firefox."
+                                }
+                            )
+                        },
+                        minLines = 4,
+                        maxLines = 8,
+                        modifier = Modifier.fillMaxWidth().testTag("editor_cookie_payload")
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            onUserActivity()
+                            val parsed = CookieParserHelper.parse(f4)
+                            if (parsed.cookieCount > 0) {
+                                f5 = parsed.formatLabel
+                                if (f3.isBlank() && parsed.primaryDomain.isNotBlank()) {
+                                    f3 = "https://${parsed.primaryDomain}"
+                                }
+                                if (f1.isBlank() && parsed.primaryDomain.isNotBlank()) {
+                                    f1 = CookieParserHelper.inferServiceName(parsed.primaryDomain)
+                                }
+                                if (f8.isBlank() && parsed.earliestExpiryIso.isNotBlank()) {
+                                    f8 = parsed.earliestExpiryIso
+                                }
+                            } else {
+                                errorMessage = "Paste JSON, Netscape cookies.txt, or name=value cookies first."
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("editor_cookie_parse_button")
+                    ) {
+                        Icon(Icons.Outlined.Cookie, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Auto-Fill Domain & Format from Cookies")
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = f5,
+                            onValueChange = { onUserActivity(); f5 = it },
+                            label = { Text("Format") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = f8,
+                            onValueChange = { onUserActivity(); f8 = it },
+                            label = { Text("Expires (YYYY-MM-DD)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    OutlinedTextField(
+                        value = f6,
+                        onValueChange = { onUserActivity(); f6 = it },
+                        label = { Text("Notes") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    CustomFieldsEditorSection(
+                        fields = customFields,
+                        onFieldsChange = { customFields = it },
+                        onUserActivity = onUserActivity
+                    )
+                }
             }
 
             Row(
@@ -967,6 +1106,34 @@ fun VaultItemEditorScreen(
                                     additionalInfo = f6.trim(),
                                     customFields = cleanCustomFields
                                 )
+                            }
+                            VaultCategory.COOKIE -> {
+                                val parsed = CookieParserHelper.parse(f4)
+                                val resolvedService = f1.trim()
+                                    .ifBlank { CookieParserHelper.inferServiceName(f3.ifBlank { parsed.primaryDomain }) }
+                                if (resolvedService.isBlank()) {
+                                    errorMessage = "Enter a service or website name."
+                                    null
+                                } else if (f4.isBlank()) {
+                                    errorMessage = "Paste your exported cookies payload."
+                                    null
+                                } else {
+                                    val resolvedFormat = f5.trim().ifBlank { parsed.formatLabel }
+                                    val resolvedUrl = f3.trim().ifBlank {
+                                        parsed.primaryDomain.takeIf { it.isNotBlank() }?.let { "https://$it" }.orEmpty()
+                                    }
+                                    val resolvedExpiry = f8.trim().ifBlank { parsed.earliestExpiryIso }
+                                    VaultSecretPayload.CookieSession(
+                                        serviceName = resolvedService,
+                                        websiteUrl = resolvedUrl,
+                                        accountLabel = f2.trim(),
+                                        cookiesData = f4.trim(),
+                                        formatLabel = resolvedFormat,
+                                        expiresAt = resolvedExpiry,
+                                        notes = f6.trim(),
+                                        customFields = cleanCustomFields
+                                    )
+                                }
                             }
                         }
                         if (payload != null) {

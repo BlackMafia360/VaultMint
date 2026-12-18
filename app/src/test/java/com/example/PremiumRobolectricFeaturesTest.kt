@@ -46,7 +46,7 @@ import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [35])
 class PremiumRobolectricFeaturesTest {
 
     @get:Rule
@@ -633,5 +633,52 @@ class PremiumRobolectricFeaturesTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("Restore").performClick()
         assertEquals("OlderSecret!99", restoredPw)
+    }
+
+    @Test
+    fun `repository encrypts cookie session without leaking raw cookies and deduplicates merge`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.deleteDatabase(VaultRoomDatabase.DATABASE_NAME)
+        val repo = VaultRepositoryImpl(
+            context = context,
+            preferencesStore = VaultPreferencesStore(context),
+            sessionManager = VaultSessionManager(),
+            biometricManager = KeystoreBiometricManager(context),
+            customOpenHelperFactoryProvider = { FrameworkSQLiteOpenHelperFactory() }
+        )
+
+        try {
+            repo.initializeVault("StrongMaster!2026".toCharArray())
+            val rawCookies = """[{"name":"auth","value":"super_secret_cookie_val","domain":".example.org"}]"""
+            val cookieId = repo.saveItem(
+                id = null,
+                payload = VaultSecretPayload.CookieSession(
+                    serviceName = "Example Alt",
+                    websiteUrl = "https://example.org",
+                    accountLabel = "Alt #2",
+                    cookiesData = rawCookies,
+                    formatLabel = "Cookie-Editor JSON",
+                    expiresAt = "2027-06-01"
+                ),
+                isFavorite = true
+            )
+
+            val loaded = repo.getDecryptedItem(cookieId)!!
+            assertEquals(VaultCategory.COOKIE, loaded.category)
+            assertEquals("Alt #2", loaded.subtitle)
+            assertFalse(loaded.subtitle.contains("super_secret_cookie_val"))
+            val payload = loaded.payload as VaultSecretPayload.CookieSession
+            assertEquals(rawCookies, payload.cookiesData)
+
+            val duplicateMerge = repo.mergeItems(
+                listOf(loaded.copy(id = "different-id-same-cookie")),
+                updateIfNewerById = false
+            )
+            assertEquals(0, duplicateMerge.addedCount)
+            assertEquals(1, duplicateMerge.skippedCount)
+        } finally {
+            repo.lockVault()
+            context.deleteDatabase(VaultRoomDatabase.DATABASE_NAME)
+        }
     }
 }

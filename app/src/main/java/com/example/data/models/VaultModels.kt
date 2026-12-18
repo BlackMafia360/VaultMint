@@ -34,6 +34,7 @@ enum class VaultCategory(val displayName: String, val shortLabel: String) {
     SOFTWARE_LICENSE("Software Licenses", "Licenses"),
     RECOVERY_CODES("Recovery Codes", "Recovery"),
     API_KEY("API Keys & Tokens", "API Keys"),
+    COOKIE("Website Cookies", "Cookies"),
     SECURE_NOTE("Secure Notes", "Notes"),
     WIFI("Wi-Fi & Network", "Wi-Fi"),
     PERSONAL_INFO("Personal Information", "Personal")
@@ -186,6 +187,18 @@ sealed interface VaultSecretPayload {
         val phone: String = "",
         val address: String = "",
         val additionalInfo: String = "",
+        val customFields: List<CustomFieldEntry> = emptyList()
+    ) : VaultSecretPayload
+
+    @Serializable
+    data class CookieSession(
+        val serviceName: String,
+        val websiteUrl: String = "",
+        val accountLabel: String = "",
+        val cookiesData: String = "",
+        val formatLabel: String = "JSON / Netscape",
+        val expiresAt: String = "",
+        val notes: String = "",
         val customFields: List<CustomFieldEntry> = emptyList()
     ) : VaultSecretPayload
 }

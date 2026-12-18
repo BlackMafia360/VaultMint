@@ -988,6 +988,10 @@ class VaultViewModel(
             try {
                 val account = OtpAuthUriParser.parse(rawUri)
                 container.vaultRepository.saveItem(null, account, isFavorite = false)
+                if (account.folderName.isNotBlank()) {
+                    container.preferencesStore.addCustomAuthFolder(account.folderName.trim())
+                }
+                triggerAutoBackup()
                 _statusMessage.value = "Authenticator added for ${account.issuer.ifBlank { account.accountName }}."
                 onResult(true, "Added")
             } catch (e: Exception) {
@@ -1526,6 +1530,7 @@ class VaultViewModel(
                             if (preview.cardCount > 0) add("${preview.cardCount} card(s)")
                             if (preview.cryptoCount > 0) add("${preview.cryptoCount} wallet(s)")
                             if (preview.licenseCount > 0) add("${preview.licenseCount} license(s)")
+                            if (preview.cookieCount > 0) add("${preview.cookieCount} cookie session(s)")
                         }
                         if (summaryParts.isNotEmpty()) {
                             append(" (")

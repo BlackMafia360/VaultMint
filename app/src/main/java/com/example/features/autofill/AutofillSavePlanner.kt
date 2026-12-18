@@ -11,7 +11,8 @@ data class ExtractedSaveSubmission(
     val username: String,
     val password: String,
     val webDomain: String?,
-    val packageName: String?
+    val packageName: String?,
+    val hasPasswordField: Boolean = false
 )
 
 sealed interface AutofillSaveDecision {
@@ -31,16 +32,41 @@ sealed interface AutofillSaveDecision {
 
 object AutofillSavePlanner {
 
-    fun extractSubmissionFromContexts(contexts: List<FillContext>): ExtractedSaveSubmission {
+    private val MASK_PLACEHOLDER_CHARS = setOf('•', '*', '●', '◦', '▪')
+
+    internal fun isMaskedPlaceholder(value: String): Boolean {
+        val trimmed = value.trim()
+        return trimmed.isNotEmpty() && trimmed.all { it in MASK_PLACEHOLDER_CHARS }
+    }
+
+    fun extractSubmissionFromContexts(
+        contexts: List<FillContext>,
+        trackedUsernameId: AutofillId? = null,
+        trackedPasswordIds: List<AutofillId> = emptyList(),
+        trackedWebDomain: String? = null
+    ): ExtractedSaveSubmission {
         var resolvedUsername = ""
         var resolvedPassword = ""
-        var resolvedDomain: String? = null
+        var resolvedDomain: String? = trackedWebDomain?.trim()?.takeIf { it.isNotBlank() }
         var resolvedPackage: String? = null
+        var anyPasswordField = trackedPasswordIds.isNotEmpty()
 
         for (ctx in contexts.asReversed()) {
             val structure = ctx.structure ?: continue
             val parsed = AssistStructureParser.parse(structure)
-            val sub = extractSubmission(structure, parsed)
+            if (parsed.effectivePasswordIds().isNotEmpty()) {
+                anyPasswordField = true
+            }
+            val sub = extractSubmission(
+                structure = structure,
+                fields = parsed,
+                trackedUsernameId = trackedUsernameId,
+                trackedPasswordIds = trackedPasswordIds,
+                trackedWebDomain = trackedWebDomain
+            )
+            if (sub.hasPasswordField) {
+                anyPasswordField = true
+            }
             if (resolvedPassword.isEmpty() && sub.password.isNotEmpty()) {
                 resolvedPassword = sub.password
             }
@@ -64,23 +90,35 @@ object AutofillSavePlanner {
             username = resolvedUsername.trim(),
             password = resolvedPassword,
             webDomain = resolvedDomain,
-            packageName = resolvedPackage
+            packageName = resolvedPackage,
+            hasPasswordField = anyPasswordField
         )
     }
 
     fun extractSubmission(
         structure: AssistStructure,
-        fields: ParsedAutofillFields
+        fields: ParsedAutofillFields,
+        trackedUsernameId: AutofillId? = null,
+        trackedPasswordIds: List<AutofillId> = emptyList(),
+        trackedWebDomain: String? = null
     ): ExtractedSaveSubmission {
         var usernameText = ""
         val passwordValuesById = LinkedHashMap<AutofillId, String>()
-        val targetPasswordIds = fields.effectivePasswordIds().toSet()
+        val combinedPasswordIds = (fields.effectivePasswordIds() + trackedPasswordIds).distinct()
+        val targetPasswordIds = combinedPasswordIds.toSet()
+        val targetUsernameId = fields.usernameId ?: trackedUsernameId
 
         fun findValues(node: AssistStructure.ViewNode) {
             val id = node.autofillId
-            val valueText = node.autofillValue?.let {
+            val autofillText = node.autofillValue?.let {
                 if (it.isText) it.textValue?.toString().orEmpty() else ""
-            }.orEmpty().ifBlank { node.text?.toString().orEmpty() }
+            }.orEmpty()
+            val viewText = node.text?.toString().orEmpty()
+            val valueText = when {
+                autofillText.isNotEmpty() && !isMaskedPlaceholder(autofillText) -> autofillText
+                viewText.isNotEmpty() && !isMaskedPlaceholder(viewText) -> viewText
+                else -> ""
+            }
 
             if (id != null && valueText.isNotEmpty()) {
                 when {
@@ -89,7 +127,7 @@ object AutofillSavePlanner {
                             passwordValuesById[id] = valueText
                         }
                     }
-                    id == fields.usernameId -> {
+                    id == targetUsernameId -> {
                         if (usernameText.isEmpty()) usernameText = valueText
                     }
                 }
@@ -103,19 +141,20 @@ object AutofillSavePlanner {
             findValues(structure.getWindowNodeAt(i).rootViewNode)
         }
 
-        val orderedPasswords = fields.effectivePasswordIds().mapNotNull { passwordValuesById[it] }
+        val orderedPasswords = combinedPasswordIds.mapNotNull { passwordValuesById[it] }
         val passwordText = selectSubmittedPassword(orderedPasswords)
 
         return ExtractedSaveSubmission(
             username = usernameText.trim(),
             password = passwordText,
-            webDomain = fields.webDomain,
-            packageName = fields.packageName
+            webDomain = fields.webDomain ?: trackedWebDomain?.trim()?.takeIf { it.isNotBlank() },
+            packageName = fields.packageName,
+            hasPasswordField = combinedPasswordIds.isNotEmpty()
         )
     }
 
     internal fun selectSubmittedPassword(orderedValues: List<String>): String {
-        val nonBlank = orderedValues.filter { it.isNotEmpty() }
+        val nonBlank = orderedValues.filter { it.isNotEmpty() && !isMaskedPlaceholder(it) }
         if (nonBlank.isEmpty()) return ""
         if (nonBlank.size == 1) return nonBlank.first()
         // If two fields match (e.g. "new password" + "confirm password"), prefer the confirmed value;
@@ -131,23 +170,40 @@ object AutofillSavePlanner {
         domainTrusted: Boolean,
         callingCertSha256: String?,
         linkedAppBindings: Map<String, Set<String>>,
-        preferredServiceName: String? = null
+        preferredServiceName: String? = null,
+        overrideWebsiteUrl: String? = null
     ): AutofillSaveDecision {
         if (submission.password.isEmpty()) {
             return AutofillSaveDecision.IgnoreBlankPassword
         }
 
-        val trustedHost = if (domainTrusted) {
-            VaultMintAutofillService.extractHost(submission.webDomain.orEmpty())
+        val overrideUrlClean = overrideWebsiteUrl?.trim().orEmpty()
+        val overrideHost = if (overrideUrlClean.isNotBlank()) {
+            VaultMintAutofillService.extractHost(overrideUrlClean)
         } else {
             ""
         }
+
+        val trustedHost = when {
+            overrideHost.contains('.') -> overrideHost
+            domainTrusted -> VaultMintAutofillService.extractHost(submission.webDomain.orEmpty())
+            else -> ""
+        }
         val cleanPkg = submission.packageName?.trim().orEmpty()
-        val hasAppContext = trustedHost.isBlank() && cleanPkg.isNotBlank() && !callingCertSha256.isNullOrBlank()
+        val hasAppContext = trustedHost.isBlank() &&
+            overrideUrlClean.isBlank() &&
+            cleanPkg.isNotBlank() &&
+            !callingCertSha256.isNullOrBlank()
+
+        val matchDomain = when {
+            overrideHost.contains('.') -> overrideHost
+            domainTrusted -> submission.webDomain
+            else -> null
+        }
 
         val candidates = VaultMintAutofillService.filterMatchingAccounts(
             items = existingItems,
-            trustedWebDomain = if (domainTrusted) submission.webDomain else null,
+            trustedWebDomain = matchDomain,
             packageName = submission.packageName,
             certSha256 = callingCertSha256,
             linkedAppBindings = linkedAppBindings
@@ -164,6 +220,19 @@ object AutofillSavePlanner {
                 existingUser == normUser || existingEmail == normUser || (existingUser.isBlank() && existingEmail.isBlank())
             }
         } ?: if (normUser.isBlank()) candidates.firstOrNull() else null
+
+        val resolvedWebsiteUrl = when {
+            overrideUrlClean.isNotBlank() -> {
+                if (overrideHost.contains('.') && !overrideUrlClean.contains("://")) {
+                    "https://$overrideHost"
+                } else {
+                    overrideUrlClean
+                }
+            }
+            trustedHost.contains('.') -> "https://$trustedHost"
+            cleanPkg.isNotBlank() -> "androidapp://$cleanPkg"
+            else -> ""
+        }
 
         if (matchedItem != null) {
             val existing = matchedItem.payload as VaultSecretPayload.PasswordAccount
@@ -186,9 +255,7 @@ object AutofillSavePlanner {
                     username = updatedUser,
                     email = updatedEmail,
                     password = submission.password,
-                    websiteUrl = existing.websiteUrl.ifBlank {
-                        if (trustedHost.contains('.')) "https://$trustedHost" else ""
-                    }
+                    websiteUrl = existing.websiteUrl.ifBlank { resolvedWebsiteUrl }
                 ),
                 isFavorite = matchedItem.isFavorite,
                 linkNativeApp = hasAppContext
@@ -204,11 +271,6 @@ object AutofillSavePlanner {
             ?: "Saved Login"
 
         val (username, email) = splitUsernameEmail(submission.username.trim())
-        val websiteUrl = when {
-            trustedHost.contains('.') -> "https://$trustedHost"
-            cleanPkg.isNotBlank() -> "androidapp://$cleanPkg"
-            else -> ""
-        }
 
         return AutofillSaveDecision.CreateNew(
             payload = VaultSecretPayload.PasswordAccount(
@@ -216,7 +278,7 @@ object AutofillSavePlanner {
                 username = username,
                 email = email,
                 password = submission.password,
-                websiteUrl = websiteUrl,
+                websiteUrl = resolvedWebsiteUrl,
                 categoryLabel = "Autofill"
             ),
             linkNativeApp = hasAppContext

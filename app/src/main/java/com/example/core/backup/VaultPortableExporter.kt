@@ -197,6 +197,21 @@ object VaultPortableExporter {
                     "Relying Party: ${p.relyingPartyId}\nCredential ID: ${p.credentialIdBase64}\nSign Count: ${p.signCount}",
                     fav
                 )
+                is VaultSecretPayload.CookieSession -> listOf(
+                    "cookie",
+                    p.serviceName,
+                    p.websiteUrl,
+                    p.accountLabel,
+                    "",
+                    p.cookiesData,
+                    "",
+                    p.formatLabel,
+                    buildString {
+                        if (p.expiresAt.isNotBlank()) appendLine("Expires: ${p.expiresAt}")
+                        if (p.notes.isNotBlank()) append(p.notes)
+                    }.trim(),
+                    fav
+                )
             }
             sb.appendLine(row.joinToString(",") { escapeCsvCell(it) })
         }

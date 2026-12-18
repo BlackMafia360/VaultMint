@@ -18,18 +18,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.lifecycle.lifecycleScope
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Pin
 import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -39,18 +44,24 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.example.VaultMintApplication
 import com.example.core.backup.AutoBackupTrigger
 import com.example.core.biometric.BiometricCapability
 import com.example.core.biometric.BiometricCryptoResult
 import com.example.data.local.AppSecurityPreferences
+import com.example.features.generator.PasswordGenerator
+import com.example.features.generator.PasswordOptions
 import com.example.ui.theme.VaultMintTheme
 import kotlinx.coroutines.launch
 
@@ -69,12 +80,6 @@ class AutofillSaveActivity : FragmentActivity() {
         val pkg = intent.getStringExtra(EXTRA_PACKAGE).orEmpty()
         val certSha256 = intent.getStringExtra(EXTRA_CERT_SHA256).orEmpty().ifBlank {
             BrowserTrustAllowlist.getPackageSigningCertSha256(this, pkg).orEmpty()
-        }
-
-        if (password.isBlank()) {
-            setResult(Activity.RESULT_CANCELED)
-            finish()
-            return
         }
 
         setContent {
@@ -178,14 +183,20 @@ private fun AutofillSaveScreen(
     onSaved: (String) -> Unit,
     onCancel: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var unlocked by remember { mutableStateOf(app.container.sessionManager.isUnlocked()) }
-    var useQuickPin by remember { mutableStateOf(prefs.quickPinEnabled) }
+    var canQuickPin by remember { mutableStateOf(false) }
+    var useQuickPin by remember { mutableStateOf(false) }
     var secretInput by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var saveError by remember { mutableStateOf<String?>(null) }
+    var isSaving by remember { mutableStateOf(false) }
+
+    val extractedHost = remember(domain) { VaultMintAutofillService.extractHost(domain) }
     var serviceTitle by remember {
         mutableStateOf(
-            VaultMintAutofillService.extractHost(domain).takeIf { it.isNotBlank() }
+            extractedHost.takeIf { it.isNotBlank() }
                 ?.substringBefore('.')?.replaceFirstChar { it.uppercase() }
                 ?: pkg.substringAfterLast('.').takeIf { it.isNotBlank() }
                     ?.replaceFirstChar { it.uppercase() }
@@ -193,15 +204,35 @@ private fun AutofillSaveScreen(
         )
     }
     var userInput by remember { mutableStateOf(username) }
+    var passwordInput by remember { mutableStateOf(password) }
+    var showPasswordInput by remember { mutableStateOf(false) }
+    var websiteUrlInput by remember {
+        mutableStateOf(
+            when {
+                extractedHost.contains('.') -> "https://$extractedHost"
+                pkg.isNotBlank() -> "androidapp://$pkg"
+                else -> ""
+            }
+        )
+    }
+    val canOfferBrowserTrust = domain.isNotBlank() &&
+        !domainTrusted &&
+        pkg in BrowserTrustAllowlist.KNOWN_BROWSER_PACKAGES &&
+        certSha256.isNotBlank()
+    var trustBrowser by remember { mutableStateOf(canOfferBrowserTrust) }
     var canBiometric by remember { mutableStateOf(false) }
 
-    LaunchedEffect(prefs.biometricEnabled, unlocked) {
-        if (!unlocked && prefs.biometricEnabled) {
-            val capable = app.container.biometricManager.checkCapability() == BiometricCapability.AVAILABLE
+    LaunchedEffect(prefs.biometricEnabled, prefs.quickPinEnabled, unlocked) {
+        if (!unlocked) {
             val needsRebootMp = app.container.vaultRepository.requiresPostRebootMasterPassword()
-            canBiometric = capable && !needsRebootMp
-            if (canBiometric) {
-                onLaunchBiometric { unlocked = true }
+            canQuickPin = prefs.quickPinEnabled && !needsRebootMp
+            useQuickPin = canQuickPin
+            if (prefs.biometricEnabled) {
+                val capable = app.container.biometricManager.checkCapability() == BiometricCapability.AVAILABLE
+                canBiometric = capable && !needsRebootMp
+                if (canBiometric) {
+                    onLaunchBiometric { unlocked = true }
+                }
             }
         }
     }
@@ -216,7 +247,10 @@ private fun AutofillSaveScreen(
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Icon(Icons.Outlined.Save, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Text("Save Login to VaultMint", style = MaterialTheme.typography.headlineSmall)
             }
@@ -248,7 +282,7 @@ private fun AutofillSaveScreen(
                 error?.let {
                     Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
-                if (prefs.quickPinEnabled) {
+                if (canQuickPin) {
                     TextButton(onClick = { useQuickPin = !useQuickPin; secretInput = ""; error = null }) {
                         Icon(Icons.Outlined.Pin, contentDescription = null)
                         Spacer(Modifier.height(4.dp))
@@ -302,6 +336,21 @@ private fun AutofillSaveScreen(
                     }
                 }
             } else {
+                if (password.isBlank()) {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "This browser hid the password text after form submit. Paste or enter the password below so VaultMint can save it securely.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -309,78 +358,186 @@ private fun AutofillSaveScreen(
                     ) {
                         OutlinedTextField(
                             value = serviceTitle,
-                            onValueChange = { serviceTitle = it },
+                            onValueChange = { serviceTitle = it; saveError = null },
                             label = { Text("Service Name") },
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("autofill_save_service_input")
                         )
                         OutlinedTextField(
                             value = userInput,
-                            onValueChange = { userInput = it },
+                            onValueChange = { userInput = it; saveError = null },
                             label = { Text("Username or Email") },
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("autofill_save_username_input")
                         )
-                        Text(
-                            text = "Password: ${"•".repeat(password.length.coerceIn(8, 16))}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        OutlinedTextField(
+                            value = passwordInput,
+                            onValueChange = { passwordInput = it; saveError = null },
+                            label = { Text("Password *") },
+                            visualTransformation = if (showPasswordInput) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                autoCorrectEnabled = false
+                            ),
+                            singleLine = true,
+                            trailingIcon = {
+                                Row {
+                                    IconButton(onClick = { showPasswordInput = !showPasswordInput }) {
+                                        Icon(
+                                            imageVector = if (showPasswordInput) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                            contentDescription = if (showPasswordInput) "Hide password" else "Reveal password"
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            passwordInput = PasswordGenerator.generate(PasswordOptions(length = 20))
+                                            saveError = null
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.AutoFixHigh,
+                                            contentDescription = "Generate strong password"
+                                        )
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("autofill_save_password_input")
+                        )
+                        OutlinedTextField(
+                            value = websiteUrlInput,
+                            onValueChange = { websiteUrlInput = it; saveError = null },
+                            label = { Text("Website URL or App ID") },
+                            placeholder = { Text("https://example.com") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("autofill_save_url_input")
                         )
                     }
                 }
+
+                if (canOfferBrowserTrust) {
+                    val browserLabel = remember(pkg) {
+                        runCatching {
+                            val appInfo = context.packageManager.getApplicationInfo(pkg, 0)
+                            context.packageManager.getApplicationLabel(appInfo).toString()
+                        }.getOrDefault(pkg)
+                    }
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = trustBrowser,
+                                onCheckedChange = { trustBrowser = it },
+                                modifier = Modifier.testTag("autofill_save_trust_browser_checkbox")
+                            )
+                            Text(
+                                text = "Trust $browserLabel for future website autofill ($extractedHost)",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
+                saveError?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f)) {
+                    OutlinedButton(
+                        onClick = onCancel,
+                        enabled = !isSaving,
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Text("Discard")
                     }
                     Button(
+                        enabled = !isSaving && passwordInput.isNotEmpty(),
                         onClick = {
+                            if (passwordInput.isEmpty()) {
+                                saveError = "Enter the password before saving."
+                                return@Button
+                            }
+                            isSaving = true
+                            saveError = null
                             scope.launch {
-                                val allItems = app.container.vaultRepository.getAllDecryptedItems()
-                                val bindings = app.container.preferencesStore.getLinkedAppBindings()
-                                val decision = AutofillSavePlanner.planSaveDecision(
-                                    existingItems = allItems,
-                                    submission = ExtractedSaveSubmission(
-                                        username = userInput,
-                                        password = password,
-                                        webDomain = domain.ifBlank { null },
-                                        packageName = pkg.ifBlank { null }
-                                    ),
-                                    domainTrusted = domainTrusted,
-                                    callingCertSha256 = certSha256.ifBlank { null },
-                                    linkedAppBindings = bindings,
-                                    preferredServiceName = serviceTitle
-                                )
-                                when (decision) {
-                                    is AutofillSaveDecision.CreateNew -> {
-                                        val savedId = app.container.vaultRepository.saveItem(
-                                            id = null,
-                                            payload = decision.payload,
-                                            isFavorite = false
-                                        )
-                                        if (decision.linkNativeApp && pkg.isNotBlank() && certSha256.isNotBlank()) {
-                                            app.container.preferencesStore.addLinkedAppBinding(savedId, pkg, certSha256)
-                                        }
-                                        AutoBackupTrigger.scheduleIfEnabled(app)
-                                        onSaved(decision.payload.serviceName)
+                                try {
+                                    if (canOfferBrowserTrust && trustBrowser) {
+                                        app.container.preferencesStore.setTrustedBrowserCert(pkg, certSha256, true)
                                     }
-                                    is AutofillSaveDecision.UpdateExisting -> {
-                                        app.container.vaultRepository.saveItem(
-                                            id = decision.existingId,
-                                            payload = decision.payload,
-                                            isFavorite = decision.isFavorite
-                                        )
-                                        if (decision.linkNativeApp && pkg.isNotBlank() && certSha256.isNotBlank()) {
-                                            app.container.preferencesStore.addLinkedAppBinding(
-                                                decision.existingId, pkg, certSha256
+                                    val effectiveDomainTrusted = domainTrusted || (canOfferBrowserTrust && trustBrowser)
+                                    val allItems = app.container.vaultRepository.getAllDecryptedItems()
+                                    val bindings = app.container.preferencesStore.getLinkedAppBindings()
+                                    val decision = AutofillSavePlanner.planSaveDecision(
+                                        existingItems = allItems,
+                                        submission = ExtractedSaveSubmission(
+                                            username = userInput,
+                                            password = passwordInput,
+                                            webDomain = domain.ifBlank { null },
+                                            packageName = pkg.ifBlank { null },
+                                            hasPasswordField = true
+                                        ),
+                                        domainTrusted = effectiveDomainTrusted,
+                                        callingCertSha256 = certSha256.ifBlank { null },
+                                        linkedAppBindings = bindings,
+                                        preferredServiceName = serviceTitle,
+                                        overrideWebsiteUrl = websiteUrlInput.trim().takeIf { it.isNotBlank() }
+                                    )
+                                    when (decision) {
+                                        is AutofillSaveDecision.CreateNew -> {
+                                            val savedId = app.container.vaultRepository.saveItem(
+                                                id = null,
+                                                payload = decision.payload,
+                                                isFavorite = false
                                             )
+                                            if (decision.linkNativeApp && pkg.isNotBlank() && certSha256.isNotBlank()) {
+                                                app.container.preferencesStore.addLinkedAppBinding(savedId, pkg, certSha256)
+                                            }
+                                            AutoBackupTrigger.scheduleIfEnabled(app)
+                                            onSaved(decision.payload.serviceName)
                                         }
-                                        AutoBackupTrigger.scheduleIfEnabled(app)
-                                        onSaved(decision.payload.serviceName)
+                                        is AutofillSaveDecision.UpdateExisting -> {
+                                            app.container.vaultRepository.saveItem(
+                                                id = decision.existingId,
+                                                payload = decision.payload,
+                                                isFavorite = decision.isFavorite
+                                            )
+                                            if (decision.linkNativeApp && pkg.isNotBlank() && certSha256.isNotBlank()) {
+                                                app.container.preferencesStore.addLinkedAppBinding(
+                                                    decision.existingId, pkg, certSha256
+                                                )
+                                            }
+                                            AutoBackupTrigger.scheduleIfEnabled(app)
+                                            onSaved(decision.payload.serviceName)
+                                        }
+                                        AutofillSaveDecision.AlreadyUpToDate -> {
+                                            onSaved(serviceTitle)
+                                        }
+                                        AutofillSaveDecision.IgnoreBlankPassword -> {
+                                            isSaving = false
+                                            saveError = "Enter a password before saving."
+                                        }
                                     }
-                                    AutofillSaveDecision.AlreadyUpToDate -> {
-                                        onSaved(serviceTitle)
-                                    }
-                                    AutofillSaveDecision.IgnoreBlankPassword -> onCancel()
+                                } catch (t: Throwable) {
+                                    isSaving = false
+                                    saveError = t.localizedMessage ?: "Failed to save login. Unlock vault and retry."
                                 }
                             }
                         },
@@ -388,7 +545,7 @@ private fun AutofillSaveScreen(
                             .weight(1f)
                             .testTag("confirm_autofill_save_button")
                     ) {
-                        Text("Save Login")
+                        Text(if (isSaving) "Saving..." else "Save Login")
                     }
                 }
             }

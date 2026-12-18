@@ -86,6 +86,7 @@ fun VaultSecretPayload.category(): VaultCategory = when (this) {
     is VaultSecretPayload.SecureNote -> VaultCategory.SECURE_NOTE
     is VaultSecretPayload.WifiNetwork -> VaultCategory.WIFI
     is VaultSecretPayload.PersonalInfo -> VaultCategory.PERSONAL_INFO
+    is VaultSecretPayload.CookieSession -> VaultCategory.COOKIE
 }
 
 fun VaultSecretPayload.nonSecretDisplayMetadata(): Pair<String, String> = when (this) {
@@ -125,4 +126,12 @@ fun VaultSecretPayload.nonSecretDisplayMetadata(): Pair<String, String> = when (
 
     is VaultSecretPayload.PersonalInfo ->
         title.ifBlank { "Personal Info" } to fullName.ifBlank { email }
+
+    is VaultSecretPayload.CookieSession -> {
+        // Never expose raw session cookies in list/subtitle index
+        val nonSecretSub = accountLabel.ifBlank {
+            formatLabel.ifBlank { "Session Cookies" }
+        }
+        serviceName.ifBlank { "Website Cookies" } to nonSecretSub
+    }
 }

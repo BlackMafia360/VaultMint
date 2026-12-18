@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.QrCode2
@@ -800,6 +801,91 @@ fun VaultItemDetailScreen(
                             isRevealed = revealedFields["extra"] == true,
                             onToggleReveal = { requestReveal("extra") },
                             onCopy = { requestCopy("extra", true, "Info", p.additionalInfo) }
+                        )
+                        CustomFieldsDetailSection(
+                            customFields = p.customFields,
+                            revealedFields = revealedFields,
+                            onToggleReveal = ::requestReveal,
+                            onCopy = ::requestCopy
+                        )
+                    }
+
+                    is VaultSecretPayload.CookieSession -> {
+                        val parsedCookies = remember(p.cookiesData) { CookieParserHelper.parse(p.cookiesData) }
+                        SecretFieldRow("Account Label", p.accountLabel, false, true, {}, { requestCopy(null, false, "Account Label", p.accountLabel) })
+                        SecretFieldRow("Website URL", p.websiteUrl, false, true, {}, { requestCopy(null, false, "URL", p.websiteUrl) })
+                        if (normalizeHttpUrl(p.websiteUrl) != null) {
+                            FilledTonalButton(
+                                onClick = {
+                                    openWebsiteSafely(context, p.websiteUrl, onShowMessage)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("detail_open_cookie_website_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Open Website")
+                            }
+                        }
+                        VaultCard(modifier = Modifier.fillMaxWidth()) {
+                            Text("Session Summary", style = MaterialTheme.typography.titleSmall)
+                            Spacer(Modifier.height(6.dp))
+                            val effectiveFormat = p.formatLabel.ifBlank { parsedCookies.formatLabel }
+                            val countText = if (parsedCookies.cookieCount > 0) "${parsedCookies.cookieCount} cookie(s)" else "Raw payload"
+                            Text(
+                                text = "$effectiveFormat • $countText",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            val displayExpiry = p.expiresAt.ifBlank { parsedCookies.earliestExpiryIso }
+                            if (displayExpiry.isNotBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "Earliest Expiration: $displayExpiry",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (parsedCookies.cookieNamesPreview.isNotEmpty()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "Cookie Keys: ${parsedCookies.cookieNamesPreview.joinToString(", ")}" +
+                                        if (parsedCookies.cookieCount > parsedCookies.cookieNamesPreview.size) ", …" else "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        SecretFieldRow(
+                            label = "Raw Cookies Payload",
+                            value = p.cookiesData,
+                            isSecret = true,
+                            isRevealed = revealedFields["cookies_raw"] == true,
+                            onToggleReveal = { requestReveal("cookies_raw") },
+                            onCopy = { requestCopy("cookies_raw", true, "Cookies Payload", p.cookiesData) }
+                        )
+                        if (parsedCookies.headerString.isNotBlank()) {
+                            FilledTonalButton(
+                                onClick = {
+                                    requestCopy("cookies_raw", true, "HTTP Cookie Header", parsedCookies.headerString)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("detail_copy_cookie_header_button")
+                            ) {
+                                Icon(Icons.Outlined.ContentCopy, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Copy as HTTP Cookie Header")
+                            }
+                        }
+                        SecretFieldRow(
+                            label = "Notes",
+                            value = p.notes,
+                            isSecret = true,
+                            isRevealed = revealedFields["notes"] == true,
+                            onToggleReveal = { requestReveal("notes") },
+                            onCopy = { requestCopy("notes", true, "Notes", p.notes) }
                         )
                         CustomFieldsDetailSection(
                             customFields = p.customFields,

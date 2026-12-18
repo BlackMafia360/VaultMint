@@ -978,6 +978,9 @@ class VaultRepositoryImpl(
         is VaultSecretPayload.SecureNote -> {
             "NOTE|${p.title.trim().lowercase()}|${p.content.trim()}"
         }
+        is VaultSecretPayload.CookieSession -> {
+            "COOKIE|${p.serviceName.trim().lowercase()}|${p.websiteUrl.trim().lowercase()}|${p.accountLabel.trim().lowercase()}|${p.cookiesData.trim()}"
+        }
         else -> "${item.category.name}|${item.title.trim().lowercase()}|$p"
     }
 

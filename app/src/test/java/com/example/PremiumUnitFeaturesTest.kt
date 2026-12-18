@@ -14,6 +14,7 @@ import com.example.data.models.PasswordHistoryEntry
 import com.example.data.models.TotpAlgorithm
 import com.example.data.models.VaultCategory
 import com.example.data.models.VaultSecretPayload
+import com.example.domain.repository.nonSecretDisplayMetadata
 import com.example.features.autofill.AutofillSaveDecision
 import com.example.features.autofill.AutofillSavePlanner
 import com.example.features.autofill.BrowserTrustAllowlist
@@ -505,5 +506,117 @@ class PremiumUnitFeaturesTest {
         )
         assertTrue(identifierInput.isUsername)
         assertFalse(identifierInput.isOtp)
+
+        val pwdInput = com.example.features.autofill.AssistStructureParser.classifyNode(
+            hints = emptyList(),
+            inputType = 0,
+            idEntry = "login_pwd",
+            hintText = "Enter password",
+            htmlTag = "input",
+            htmlAttributes = listOf("type" to "password", "name" to "user_pass")
+        )
+        assertTrue(pwdInput.isPassword)
+
+        val passportInput = com.example.features.autofill.AssistStructureParser.classifyNode(
+            hints = emptyList(),
+            inputType = 0,
+            idEntry = "passport_number",
+            hintText = "Passport Number",
+            htmlTag = "input",
+            htmlAttributes = listOf("type" to "text", "name" to "passport")
+        )
+        assertFalse(passportInput.isPassword)
+    }
+
+    @Test
+    fun `autofill save planner ignores masked placeholders and uses override website url for untrusted browser`() {
+        assertTrue(AutofillSavePlanner.isMaskedPlaceholder("••••••••"))
+        assertTrue(AutofillSavePlanner.isMaskedPlaceholder("******"))
+        assertFalse(AutofillSavePlanner.isMaskedPlaceholder("MyP@ss*123"))
+
+        val decision = AutofillSavePlanner.planSaveDecision(
+            existingItems = emptyList(),
+            submission = ExtractedSaveSubmission(
+                username = "user@cutly.io",
+                password = "RealPassword!99",
+                webDomain = null,
+                packageName = "com.microsoft.emmx",
+                hasPasswordField = true
+            ),
+            domainTrusted = false,
+            callingCertSha256 = null,
+            linkedAppBindings = emptyMap(),
+            preferredServiceName = "Cutly",
+            overrideWebsiteUrl = "https://cutly.io/login"
+        ) as AutofillSaveDecision.CreateNew
+
+        assertEquals("Cutly", decision.payload.serviceName)
+        assertEquals("user@cutly.io", decision.payload.email)
+        assertEquals("https://cutly.io/login", decision.payload.websiteUrl)
+        assertFalse(decision.linkNativeApp)
+    }
+
+    @Test
+    fun `cookie parser helper parses json netscape and header formats and csv roundtrips safely`() {
+        val jsonCookies = """
+            [
+              {"name":"session_id","value":"tok_123","domain":".reddit.com","expirationDate":1798761600},
+              {"name":"csrf_token","value":"xyz_789","domain":".reddit.com","expirationDate":1800000000}
+            ]
+        """.trimIndent()
+        val parsedJson = com.example.features.vault.CookieParserHelper.parse(jsonCookies)
+        assertEquals("Cookie-Editor JSON", parsedJson.formatLabel)
+        assertEquals(2, parsedJson.cookieCount)
+        assertEquals("reddit.com", parsedJson.primaryDomain)
+        assertEquals("session_id=tok_123; csrf_token=xyz_789", parsedJson.headerString)
+        assertTrue(parsedJson.earliestExpiryIso.startsWith("202"))
+        assertEquals("Reddit", com.example.features.vault.CookieParserHelper.inferServiceName(parsedJson.primaryDomain))
+
+        val netscapeCookies = """
+            # Netscape HTTP Cookie File
+            #HttpOnly_.github.com	TRUE	/	TRUE	1798761600	user_session	secret_gh_val
+            .github.com	TRUE	/	TRUE	1799000000	logged_in	yes
+        """.trimIndent()
+        val parsedNetscape = com.example.features.vault.CookieParserHelper.parse(netscapeCookies)
+        assertEquals("Netscape cookies.txt", parsedNetscape.formatLabel)
+        assertEquals(2, parsedNetscape.cookieCount)
+        assertEquals("github.com", parsedNetscape.primaryDomain)
+        assertEquals("user_session=secret_gh_val; logged_in=yes", parsedNetscape.headerString)
+
+        val headerParsed = com.example.features.vault.CookieParserHelper.parse("Cookie: sid=abc; theme=dark")
+        assertEquals("HTTP Cookie Header", headerParsed.formatLabel)
+        assertEquals(2, headerParsed.cookieCount)
+        assertEquals("sid=abc; theme=dark", headerParsed.headerString)
+
+        val cookiePayload = VaultSecretPayload.CookieSession(
+            serviceName = "Reddit Alt",
+            websiteUrl = "https://reddit.com",
+            accountLabel = "Secondary #1",
+            cookiesData = jsonCookies,
+            formatLabel = "Cookie-Editor JSON",
+            expiresAt = "2027-01-01"
+        )
+        val (title, subtitle) = cookiePayload.nonSecretDisplayMetadata()
+        assertEquals("Reddit Alt", title)
+        assertEquals("Secondary #1", subtitle)
+        assertFalse(subtitle.contains("tok_123"))
+
+        val cookieItem = DecryptedVaultItem(
+            id = "cookie-1",
+            category = VaultCategory.COOKIE,
+            title = title,
+            subtitle = subtitle,
+            isFavorite = false,
+            createdAt = 1L,
+            updatedAt = 2L,
+            payload = cookiePayload
+        )
+        val csvText = String(VaultPortableExporter.exportCsvBytes(listOf(cookieItem)), StandardCharsets.UTF_8)
+        val reimported = CsvVaultImporter.parseCsv(csvText, nowMillis = 5_000L)
+        assertEquals(1, reimported.cookieCount)
+        val importedPayload = reimported.items.single().payload as VaultSecretPayload.CookieSession
+        assertEquals("Reddit Alt", importedPayload.serviceName)
+        assertEquals(jsonCookies, importedPayload.cookiesData)
+        assertEquals("2027-01-01", importedPayload.expiresAt)
     }
 }
