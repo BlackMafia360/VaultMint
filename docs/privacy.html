@@ -6,43 +6,76 @@
   <title>Privacy Policy — VaultMint</title>
   <meta name="description" content="Privacy Policy for VaultMint: offline-first Android password manager, 2FA authenticator, and encrypted cookie vault with zero telemetry." />
   <meta name="robots" content="index, follow" />
+  <meta name="theme-color" content="#080e13" />
   <link rel="canonical" href="https://blackmafia360.github.io/VaultMint/privacy.html" />
   <style>
+    *, *::before, *::after { box-sizing: border-box; }
     body {
       margin: 0;
       font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-      background: #0b1116;
-      color: #eef4f7;
+      background: radial-gradient(800px 400px at 50% -10%, rgba(45, 212, 191, 0.12), transparent 65%), #080e13;
+      color: #f1f6f9;
       line-height: 1.65;
+      overflow-x: hidden;
     }
     .container {
+      width: 100%;
       max-width: 780px;
       margin: 0 auto;
-      padding: 40px 20px 64px;
+      padding: 28px 18px 56px;
     }
     a { color: #2dd4bf; text-decoration: none; }
     a:hover { text-decoration: underline; }
-    .card {
-      background: #121b22;
-      border: 1px solid #253645;
-      border-radius: 16px;
-      padding: 24px;
-      margin-top: 20px;
+    .back-link {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      font-weight: 600;
+      font-size: 0.94rem;
     }
-    h1 { margin: 12px 0 8px; font-size: 2rem; }
-    h2 { font-size: 1.15rem; margin-top: 20px; }
-    p, li { color: #c4d3de; }
+    .card {
+      background: #131e28;
+      border: 1px solid rgba(148, 179, 201, 0.14);
+      border-radius: 18px;
+      padding: 20px;
+      margin-top: 18px;
+    }
+    h1 {
+      margin: 10px 0 8px;
+      font-size: clamp(1.6rem, 5vw, 2.15rem);
+      line-height: 1.2;
+    }
+    h2 {
+      font-size: 1.08rem;
+      margin: 22px 0 8px;
+      color: #f1f6f9;
+    }
+    h2:first-child { margin-top: 0; }
+    p, li {
+      color: #b8cad8;
+      font-size: 0.95rem;
+      overflow-wrap: break-word;
+    }
+    ul {
+      padding-left: 18px;
+      margin: 0;
+      display: grid;
+      gap: 8px;
+    }
     code {
-      background: #18242e;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.86em;
+      background: rgba(45, 212, 191, 0.1);
+      color: #a7f3d0;
       padding: 2px 6px;
       border-radius: 6px;
-      color: #eef4f7;
+      word-break: break-word;
     }
   </style>
 </head>
 <body>
   <main class="container">
-    <a href="./">&larr; Back to VaultMint Home</a>
+    <a class="back-link" href="./">&larr; Back to VaultMint Home</a>
     <h1>Privacy Policy — VaultMint</h1>
     <p>VaultMint is built on a strict <strong>privacy-first, offline-first</strong> architecture.</p>
 
@@ -57,10 +90,10 @@
       <ul>
         <li><code>CAMERA</code>: Used strictly on-device when scanning 2FA QR codes. Decoding runs locally via Google ML Kit Barcode Scanning; camera frames and 2FA secrets never leave your device.</li>
         <li><code>USE_BIOMETRIC</code>: Used solely with Android Keystore to unwrap your local vault encryption key on-device.</li>
-        <li><code>INTERNET</code> / <code>ACCESS_NETWORK_STATE</code>: Used only when you explicitly connect your own Google Drive account to store/restore encrypted <code>.vmvault</code> backups, or when you manually run an optional k-anonymity password breach check.</li>
+        <li><code>INTERNET</code> / <code>ACCESS_NETWORK_STATE</code>: Used only when you explicitly connect your own Google Drive account to store or restore encrypted <code>.vmvault</code> backups, or when you manually run an optional k-anonymity password breach check.</li>
       </ul>
 
-      <h2>Optional Breach Check (k-Anonymity) &amp; Google Drive Backups</h2>
+      <h2>Optional Breach Check &amp; Google Drive Backups</h2>
       <ul>
         <li><strong>HIBP k-Anonymity Check:</strong> Only the first 5 characters of a password's SHA-1 hash prefix are queried against Have I Been Pwned; full passwords and full hashes never leave your device.</li>
         <li><strong>Google Drive AppData:</strong> Backups uploaded to your Drive <code>appDataFolder</code> are encrypted locally beforehand using Argon2id + AES-256-GCM.</li>
