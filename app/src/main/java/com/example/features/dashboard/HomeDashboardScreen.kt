@@ -331,7 +331,7 @@ fun HomeDashboardScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Your vault is ready", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "Add passwords, 2FA codes, recovery keys, or Wi-Fi credentials.",
+                                "Add passwords, 2FA codes, passkeys, cookies, cards, or recovery keys.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

@@ -567,8 +567,9 @@ fun SettingsScreen(
             text = {
                 Text(
                     "• Zero proprietary VaultMint servers, analytics, or ad SDKs.\n" +
-                        "• Vault database encrypted with SQLCipher + AES-256-GCM.\n" +
-                        "• Keys derived locally via Argon2id; Master Password is never stored or transmitted.\n" +
+                        "• Vault database encrypted with SQLCipher + AES-256-GCM across passwords, 2FA, passkeys, cookies, cards, and wallets.\n" +
+                        "• Keys derived locally via Argon2id; Master Password and Quick PIN are never stored or transmitted.\n" +
+                        "• Optional Breach Check uses k-anonymity (only the first 5 characters of a password's SHA-1 hash are queried).\n" +
                         "• 2FA QR codes are scanned locally on-device with Google ML Kit (QR images/codes never leave your phone; Google ML Kit SDK may send minimal anonymized usage/diagnostic telemetry to Google).\n" +
                         "• Google Drive backups use the least-privilege appDataFolder scope and are encrypted before upload.\n" +
                         "• FLAG_SECURE blocks OS screenshots on sensitive screens (hardware cameras cannot be blocked)."
