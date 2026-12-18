@@ -806,6 +806,7 @@ fun SettingsScreen(
                     if (installedBrowsers.any { it.packageName.startsWith("com.android.chrome") || it.packageName.startsWith("com.chrome.") }) {
                         FilledTonalButton(
                             onClick = {
+                                onBeginExternalFlow()
                                 val chromeIntent = Intent(Intent.ACTION_APPLICATION_PREFERENCES).apply {
                                     addCategory(Intent.CATEGORY_DEFAULT)
                                     addCategory(Intent.CATEGORY_APP_BROWSER)
@@ -814,6 +815,7 @@ fun SettingsScreen(
                                 }
                                 runCatching { context.startActivity(chromeIntent) }
                                     .onFailure {
+                                        onEndExternalFlow()
                                         onShowMessage("Open Chrome ⋮ → Settings → Autofill services → \"Autofill using another service\".")
                                     }
                             },
@@ -847,9 +849,11 @@ fun SettingsScreen(
                     }
                     OutlinedButton(
                         onClick = {
+                            onBeginExternalFlow()
                             runCatching {
                                 context.startActivity(Intent(Settings.ACTION_SETTINGS))
                             }.onFailure {
+                                onEndExternalFlow()
                                 onShowMessage("Open Android Settings → System → Passwords & autofill.")
                             }
                         },
@@ -1622,11 +1626,15 @@ fun SettingsScreen(
                             if (isAutofillEnabled) {
                                 showAutofillSetupDialog = true
                             } else {
+                                onBeginExternalFlow()
                                 val intent = Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE).apply {
                                     data = Uri.parse("package:${context.packageName}")
                                 }
                                 runCatching { context.startActivity(intent) }
-                                    .onFailure { onShowMessage("Open Android Settings → System → Passwords & autofill.") }
+                                    .onFailure {
+                                        onEndExternalFlow()
+                                        onShowMessage("Open Android Settings → System → Passwords & autofill.")
+                                    }
                             }
                         },
                         modifier = Modifier.fillMaxWidth().testTag("configure_autofill_button")
@@ -1673,13 +1681,17 @@ fun SettingsScreen(
                         Spacer(Modifier.height(10.dp))
                         OutlinedButton(
                             onClick = {
+                                onBeginExternalFlow()
                                 val credIntent = Intent(Settings.ACTION_CREDENTIAL_PROVIDER).apply {
                                     data = Uri.parse("package:${context.packageName}")
                                 }
                                 runCatching { context.startActivity(credIntent) }
                                     .onFailure {
                                         runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }
-                                            .onFailure { onShowMessage("Open Android Settings → Passwords, passkeys & autofill.") }
+                                            .onFailure {
+                                                onEndExternalFlow()
+                                                onShowMessage("Open Android Settings → Passwords, passkeys & autofill.")
+                                            }
                                     }
                             },
                             modifier = Modifier

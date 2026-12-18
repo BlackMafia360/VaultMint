@@ -522,6 +522,7 @@ private fun UnlockedVaultShell(
                             onRestoreHistoricalPassword = viewModel::restoreHistoricalPassword,
                             onShowMessage = viewModel::showMessage,
                             onCopySecret = viewModel::copySecret,
+                            onBeginExternalFlow = viewModel::beginExternalSystemFlow,
                             onEdit = { id ->
                                 navController.navigate(ItemEditorRoute(itemId = id, preAuthenticated = true))
                             },

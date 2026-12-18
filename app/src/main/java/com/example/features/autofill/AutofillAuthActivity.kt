@@ -80,6 +80,8 @@ class AutofillAuthActivity : FragmentActivity() {
         enableEdgeToEdge()
 
         val app = application as VaultMintApplication
+        val action = intent.action.orEmpty()
+        val directItemId = intent.getStringExtra(EXTRA_ITEM_ID).orEmpty()
         val domain = intent.getStringExtra(EXTRA_DOMAIN).orEmpty()
         val domainTrustedInitially = intent.getBooleanExtra(EXTRA_DOMAIN_TRUSTED, false)
         val pkg = intent.getStringExtra(EXTRA_PACKAGE).orEmpty()
@@ -91,63 +93,94 @@ class AutofillAuthActivity : FragmentActivity() {
         val passwordId: AutofillId? = getAutofillIdExtra(EXTRA_PASSWORD_ID)
         val otpId: AutofillId? = getAutofillIdExtra(EXTRA_OTP_ID)
 
-        setContent {
-            val prefs by app.container.preferencesStore.securityPreferences
-                .collectAsStateWithLifecycle(initialValue = com.example.data.local.AppSecurityPreferences())
-            LaunchedEffect(prefs.screenshotProtectionEnabled) {
-                if (prefs.screenshotProtectionEnabled) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                } else {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        fun renderPickerUi() {
+            setContent {
+                val prefs by app.container.preferencesStore.securityPreferences
+                    .collectAsStateWithLifecycle(initialValue = com.example.data.local.AppSecurityPreferences())
+                LaunchedEffect(prefs.screenshotProtectionEnabled) {
+                    if (prefs.screenshotProtectionEnabled) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    }
+                }
+                VaultMintTheme(themeMode = prefs.themeMode) {
+                    AutofillAuthScreen(
+                        app = app,
+                        prefs = prefs,
+                        domain = domain,
+                        domainTrustedInitially = domainTrustedInitially,
+                        pkg = pkg,
+                        certSha256 = certSha256,
+                        isOtpRequest = otpId != null && passwordId == null,
+                        hasOtpField = otpId != null,
+                        hasPasswordOrUserField = usernameId != null || passwordId != null,
+                        onRequestBiometricUnlock = { onUnlocked ->
+                            launchBiometricPrompt(app, onUnlocked)
+                        },
+                        onCredentialPicked = { item, rememberNativeAppLink, rememberWebSiteHost, isCurrentDomainTrusted ->
+                            if (rememberNativeAppLink && pkg.isNotBlank() && certSha256.isNotBlank()) {
+                                app.container.preferencesStore.addLinkedAppBinding(
+                                    itemId = item.id,
+                                    packageName = pkg,
+                                    certSha256 = certSha256
+                                )
+                            }
+                            if (!rememberWebSiteHost.isNullOrBlank()) {
+                                app.container.preferencesStore.addLinkedWebBinding(
+                                    itemId = item.id,
+                                    websiteHost = rememberWebSiteHost
+                                )
+                            }
+                            if (item.payload is VaultSecretPayload.PasswordAccount &&
+                                app.container.preferencesStore.getAutoCopy2faOnAutofill()
+                            ) {
+                                autoCopyMatchingTotpIfPresent(
+                                    app = app,
+                                    passwordItem = item,
+                                    domain = if (isCurrentDomainTrusted) domain else null,
+                                    pkg = pkg,
+                                    certSha256 = certSha256
+                                )
+                            }
+                            deliverAutofillResult(item, usernameId, passwordId, otpId, returnFillResponse)
+                        },
+                        onCancel = {
+                            setResult(Activity.RESULT_CANCELED)
+                            finish()
+                        }
+                    )
                 }
             }
-            VaultMintTheme(themeMode = prefs.themeMode) {
-                AutofillAuthScreen(
-                    app = app,
-                    prefs = prefs,
-                    domain = domain,
-                    domainTrustedInitially = domainTrustedInitially,
-                    pkg = pkg,
-                    certSha256 = certSha256,
-                    isOtpRequest = otpId != null && passwordId == null,
-                    hasOtpField = otpId != null,
-                    hasPasswordOrUserField = usernameId != null || passwordId != null,
-                    onRequestBiometricUnlock = { onUnlocked ->
-                        launchBiometricPrompt(app, onUnlocked)
-                    },
-                    onCredentialPicked = { item, rememberNativeAppLink, rememberWebSiteHost, isCurrentDomainTrusted ->
-                        if (rememberNativeAppLink && pkg.isNotBlank() && certSha256.isNotBlank()) {
-                            app.container.preferencesStore.addLinkedAppBinding(
-                                itemId = item.id,
-                                packageName = pkg,
-                                certSha256 = certSha256
-                            )
-                        }
-                        if (!rememberWebSiteHost.isNullOrBlank()) {
-                            app.container.preferencesStore.addLinkedWebBinding(
-                                itemId = item.id,
-                                websiteHost = rememberWebSiteHost
-                            )
-                        }
-                        if (item.payload is VaultSecretPayload.PasswordAccount &&
-                            app.container.preferencesStore.getAutoCopy2faOnAutofill()
-                        ) {
-                            autoCopyMatchingTotpIfPresent(
-                                app = app,
-                                passwordItem = item,
-                                domain = if (isCurrentDomainTrusted) domain else null,
-                                pkg = pkg,
-                                certSha256 = certSha256
-                            )
-                        }
-                        deliverAutofillResult(item, usernameId, passwordId, otpId, returnFillResponse)
-                    },
-                    onCancel = {
-                        setResult(Activity.RESULT_CANCELED)
-                        finish()
+        }
+
+        if (action == ACTION_AUTOFILL_DIRECT_WITH_2FA &&
+            directItemId.isNotBlank() &&
+            app.container.sessionManager.isUnlocked()
+        ) {
+            lifecycleScope.launch {
+                val item = runCatching {
+                    app.container.vaultRepository.getDecryptedItem(directItemId)
+                }.getOrNull()
+                if (item != null && app.container.sessionManager.isUnlocked()) {
+                    if (item.payload is VaultSecretPayload.PasswordAccount &&
+                        app.container.preferencesStore.getAutoCopy2faOnAutofill()
+                    ) {
+                        autoCopyMatchingTotpIfPresent(
+                            app = app,
+                            passwordItem = item,
+                            domain = if (domainTrustedInitially) domain else null,
+                            pkg = pkg,
+                            certSha256 = certSha256
+                        )
                     }
-                )
+                    deliverAutofillResult(item, usernameId, passwordId, otpId, returnFillResponse = false)
+                } else {
+                    renderPickerUi()
+                }
             }
+        } else {
+            renderPickerUi()
         }
     }
 
@@ -335,6 +368,8 @@ class AutofillAuthActivity : FragmentActivity() {
     }
 
     companion object {
+        const val ACTION_AUTOFILL_DIRECT_WITH_2FA = "com.example.autofill.action.DIRECT_WITH_2FA"
+        const val EXTRA_ITEM_ID = "extra_item_id"
         const val EXTRA_DOMAIN = "extra_domain"
         const val EXTRA_DOMAIN_TRUSTED = "extra_domain_trusted"
         const val EXTRA_PACKAGE = "extra_package"
@@ -343,6 +378,14 @@ class AutofillAuthActivity : FragmentActivity() {
         const val EXTRA_USERNAME_ID = "extra_username_id"
         const val EXTRA_PASSWORD_ID = "extra_password_id"
         const val EXTRA_OTP_ID = "extra_otp_id"
+
+        private val GENERIC_SUBDOMAIN_LABELS = setOf(
+            "www", "app", "auth", "login", "signin", "accounts", "account",
+            "sso", "mail", "portal", "id", "my", "m", "web", "secure", "com", "org", "net", "io"
+        )
+
+        private fun normalizeAlphaNum(value: String): String =
+            value.lowercase().replace(Regex("[^a-z0-9]"), "")
 
         internal fun buildAuthenticationResultIntent(
             dataset: Dataset,
@@ -370,9 +413,11 @@ class AutofillAuthActivity : FragmentActivity() {
             linkedWebBindings: Map<String, Set<String>>
         ): DecryptedVaultItem? {
             val pwPayload = passwordItem.payload as? VaultSecretPayload.PasswordAccount ?: return null
-            val candidateDomain = trustedWebDomain?.takeIf { it.isNotBlank() }
-                ?: VaultMintAutofillService.extractHost(pwPayload.websiteUrl).takeIf { it.contains('.') }
-            val matches = VaultMintAutofillService.filterMatchingAuthenticators(
+            val savedHost = VaultMintAutofillService.extractHost(pwPayload.websiteUrl).takeIf { it.contains('.') }
+            val candidateDomain = trustedWebDomain?.takeIf { it.isNotBlank() } ?: savedHost
+            val targetEmail = pwPayload.email.ifBlank { pwPayload.username }.trim().lowercase()
+
+            val strictMatches = VaultMintAutofillService.filterMatchingAuthenticators(
                 items = allItems,
                 trustedWebDomain = candidateDomain,
                 packageName = packageName,
@@ -380,12 +425,49 @@ class AutofillAuthActivity : FragmentActivity() {
                 linkedAppBindings = linkedAppBindings,
                 linkedWebBindings = linkedWebBindings
             )
-            if (matches.isEmpty()) return null
-            val targetEmail = pwPayload.email.ifBlank { pwPayload.username }.trim().lowercase()
-            return matches.firstOrNull { auth ->
+            if (strictMatches.isNotEmpty()) {
+                return strictMatches.firstOrNull { auth ->
+                    val ap = auth.payload as? VaultSecretPayload.AuthenticatorAccount
+                    targetEmail.isNotBlank() && ap?.accountName?.trim()?.lowercase() == targetEmail
+                } ?: strictMatches.first()
+            }
+
+            // Account-scoped fallback for services not in OFFICIAL_DOMAIN_ISSUERS (e.g. Cutly / custom domains):
+            // safe because [passwordItem] was already matched or explicitly chosen by the user.
+            val hostTokens = listOfNotNull(candidateDomain, savedHost)
+                .flatMap { host ->
+                    val clean = VaultMintAutofillService.extractHost(host)
+                    val labels = clean.split('.').dropLast(1)
+                        .map { normalizeAlphaNum(it) }
+                        .filter { it.length >= 3 && it !in GENERIC_SUBDOMAIN_LABELS }
+                    listOf(normalizeAlphaNum(clean)) + labels
+                }
+                .filter { it.length >= 3 }
+                .toSet()
+
+            val serviceTokens = listOf(pwPayload.serviceName, passwordItem.title)
+                .map { normalizeAlphaNum(it) }
+                .filter { it.length >= 3 }
+                .toSet()
+
+            val candidateTokens = hostTokens + serviceTokens
+            val accountMatches = allItems.filter { item ->
+                val auth = item.payload as? VaultSecretPayload.AuthenticatorAccount ?: return@filter false
+                val issuerRaw = auth.issuer.trim().ifBlank { item.title.trim() }
+                val issuerNorm = normalizeAlphaNum(issuerRaw)
+                val issuerHost = VaultMintAutofillService.extractHost(issuerRaw)
+                val hostMatch = !savedHost.isNullOrBlank() &&
+                    issuerHost.contains('.') &&
+                    VaultMintAutofillService.isExactOrSubdomainMatch(savedHost, issuerHost)
+                val tokenMatch = issuerNorm.length >= 3 && issuerNorm in candidateTokens
+                hostMatch || tokenMatch
+            }
+            if (accountMatches.isEmpty()) return null
+
+            return accountMatches.firstOrNull { auth ->
                 val ap = auth.payload as? VaultSecretPayload.AuthenticatorAccount
                 targetEmail.isNotBlank() && ap?.accountName?.trim()?.lowercase() == targetEmail
-            } ?: matches.first()
+            } ?: accountMatches.first()
         }
     }
 }

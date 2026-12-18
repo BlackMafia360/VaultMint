@@ -98,6 +98,7 @@ fun VaultItemDetailScreen(
     onRestoreHistoricalPassword: (String, String, () -> Unit) -> Unit = { _, _, onDone -> onDone() },
     onShowMessage: (String) -> Unit = {},
     onCopySecret: (String, String) -> Unit,
+    onBeginExternalFlow: () -> Unit = {},
     onEdit: (String) -> Unit,
     onDelete: (String) -> Unit,
     onBack: () -> Unit
@@ -372,6 +373,7 @@ fun VaultItemDetailScreen(
                         if (normalizeHttpUrl(p.websiteUrl) != null) {
                             FilledTonalButton(
                                 onClick = {
+                                    onBeginExternalFlow()
                                     openWebsiteSafely(context, p.websiteUrl, onShowMessage)
                                 },
                                 modifier = Modifier
@@ -817,6 +819,7 @@ fun VaultItemDetailScreen(
                         if (normalizeHttpUrl(p.websiteUrl) != null) {
                             FilledTonalButton(
                                 onClick = {
+                                    onBeginExternalFlow()
                                     openWebsiteSafely(context, p.websiteUrl, onShowMessage)
                                 },
                                 modifier = Modifier

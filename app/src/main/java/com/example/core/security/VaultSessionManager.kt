@@ -104,7 +104,7 @@ class VaultSessionManager(
 
     fun onAppForegrounded() {
         if (isExternalSystemFlowActive()) {
-            recordUserActivity()
+            endExternalSystemFlow()
             return
         }
         checkTimeoutExpiration()

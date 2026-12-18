@@ -619,4 +619,147 @@ class PremiumUnitFeaturesTest {
         assertEquals(jsonCookies, importedPayload.cookiesData)
         assertEquals("2027-01-01", importedPayload.expiresAt)
     }
+
+    @Test
+    fun `assist structure parser classifies pw token while ignoring passport`() {
+        val pwShort = com.example.features.autofill.AssistStructureParser.classifyNode(
+            hints = emptyList(),
+            inputType = 0,
+            idEntry = "",
+            hintText = "",
+            htmlTag = "input",
+            htmlAttributes = listOf("type" to "text", "name" to "pw")
+        )
+        assertTrue(pwShort.isPassword)
+
+        val passport = com.example.features.autofill.AssistStructureParser.classifyNode(
+            hints = emptyList(),
+            inputType = 0,
+            idEntry = "passport_id",
+            hintText = "Passport",
+            htmlTag = "input",
+            htmlAttributes = listOf("type" to "text", "name" to "passport")
+        )
+        assertFalse(passport.isPassword)
+    }
+
+    @Test
+    fun `autofill save planner does not match named account when submission username is blank`() {
+        val existingNamed = DecryptedVaultItem(
+            id = "pw-named",
+            category = VaultCategory.PASSWORD,
+            title = "Cutly",
+            subtitle = "first@cutly.io",
+            isFavorite = false,
+            createdAt = 1L,
+            updatedAt = 2L,
+            payload = VaultSecretPayload.PasswordAccount(
+                serviceName = "Cutly",
+                email = "first@cutly.io",
+                password = "SamePassword!1",
+                websiteUrl = "https://cutly.io"
+            )
+        )
+
+        val createInstead = AutofillSavePlanner.planSaveDecision(
+            existingItems = listOf(existingNamed),
+            submission = ExtractedSaveSubmission(
+                username = "",
+                password = "SamePassword!1",
+                webDomain = "cutly.io",
+                packageName = "com.android.chrome",
+                hasPasswordField = true
+            ),
+            domainTrusted = true,
+            callingCertSha256 = null,
+            linkedAppBindings = emptyMap()
+        )
+        assertTrue(
+            "Blank username submission must not silently return AlreadyUpToDate against a named account",
+            createInstead is AutofillSaveDecision.CreateNew
+        )
+    }
+
+    @Test
+    fun `autofill auto-copy 2fa lookup matches non-hardcoded site by service name and domain label`() {
+        val cutlyPw = DecryptedVaultItem(
+            id = "pw-cutly",
+            category = VaultCategory.PASSWORD,
+            title = "Cutly",
+            subtitle = "me@cutly.io",
+            isFavorite = false,
+            createdAt = 1L,
+            updatedAt = 1L,
+            payload = VaultSecretPayload.PasswordAccount(
+                serviceName = "Cutly",
+                email = "me@cutly.io",
+                password = "Secret!1",
+                websiteUrl = "https://app.cutly.io/login"
+            )
+        )
+        val unrelatedTotp = DecryptedVaultItem(
+            id = "totp-other-site",
+            category = VaultCategory.AUTHENTICATOR,
+            title = "OtherSite",
+            subtitle = "me@cutly.io",
+            isFavorite = false,
+            createdAt = 1L,
+            updatedAt = 1L,
+            payload = VaultSecretPayload.AuthenticatorAccount(
+                issuer = "OtherSite",
+                accountName = "me@cutly.io",
+                secretBase32 = "JBSWY3DPEHPK3PXQ"
+            )
+        )
+        val cutlySecondary = DecryptedVaultItem(
+            id = "totp-cutly-alt",
+            category = VaultCategory.AUTHENTICATOR,
+            title = "Cutly",
+            subtitle = "alt@cutly.io",
+            isFavorite = false,
+            createdAt = 1L,
+            updatedAt = 1L,
+            payload = VaultSecretPayload.AuthenticatorAccount(
+                issuer = "Cutly",
+                accountName = "alt@cutly.io",
+                secretBase32 = "JBSWY3DPEHPK3PXR"
+            )
+        )
+        val cutlyExact = DecryptedVaultItem(
+            id = "totp-cutly-exact",
+            category = VaultCategory.AUTHENTICATOR,
+            title = "Cutly",
+            subtitle = "me@cutly.io",
+            isFavorite = false,
+            createdAt = 1L,
+            updatedAt = 1L,
+            payload = VaultSecretPayload.AuthenticatorAccount(
+                issuer = "Cutly",
+                accountName = "me@cutly.io",
+                secretBase32 = "JBSWY3DPEHPK3PXP"
+            )
+        )
+
+        val matched = com.example.features.autofill.AutofillAuthActivity.findMatchingTotpForPasswordItem(
+            passwordItem = cutlyPw,
+            allItems = listOf(cutlyPw, unrelatedTotp, cutlySecondary, cutlyExact),
+            trustedWebDomain = "app.cutly.io",
+            packageName = "com.android.chrome",
+            certSha256 = null,
+            linkedAppBindings = emptyMap(),
+            linkedWebBindings = emptyMap()
+        )
+        assertEquals("totp-cutly-exact", matched?.id)
+
+        val noMatch = com.example.features.autofill.AutofillAuthActivity.findMatchingTotpForPasswordItem(
+            passwordItem = cutlyPw,
+            allItems = listOf(cutlyPw, unrelatedTotp),
+            trustedWebDomain = "app.cutly.io",
+            packageName = "com.android.chrome",
+            certSha256 = null,
+            linkedAppBindings = emptyMap(),
+            linkedWebBindings = emptyMap()
+        )
+        assertEquals(null, noMatch)
+    }
 }

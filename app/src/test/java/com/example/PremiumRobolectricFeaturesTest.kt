@@ -681,4 +681,136 @@ class PremiumRobolectricFeaturesTest {
             context.deleteDatabase(VaultRoomDatabase.DATABASE_NAME)
         }
     }
+
+    @Test
+    fun `autofill clientState merges step1 username and domain with step2 passwordIds without clobbering`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val step1UserId = android.widget.EditText(context).autofillId!!
+        val step2PassId = android.widget.EditText(context).autofillId!!
+
+        val step1State = com.example.features.autofill.VaultMintAutofillService.buildClientStateBundle(
+            fields = com.example.features.autofill.ParsedAutofillFields(
+                usernameId = step1UserId,
+                webDomain = "auth.cutly.io",
+                packageName = "com.android.chrome"
+            )
+        )
+
+        val step2MergedState = com.example.features.autofill.VaultMintAutofillService.buildClientStateBundle(
+            fields = com.example.features.autofill.ParsedAutofillFields(
+                passwordId = step2PassId,
+                passwordIds = listOf(step2PassId),
+                webDomain = null,
+                packageName = "com.android.chrome"
+            ),
+            priorClientState = step1State
+        )
+
+        val preservedUser = step2MergedState.getParcelable(
+            com.example.features.autofill.VaultMintAutofillService.EXTRA_STATE_USERNAME_ID,
+            android.view.autofill.AutofillId::class.java
+        )
+        val preservedPasswords = step2MergedState.getParcelableArrayList(
+            com.example.features.autofill.VaultMintAutofillService.EXTRA_STATE_PASSWORD_IDS,
+            android.view.autofill.AutofillId::class.java
+        )
+        val preservedDomain = step2MergedState.getString(
+            com.example.features.autofill.VaultMintAutofillService.EXTRA_STATE_WEB_DOMAIN
+        )
+
+        assertEquals(step1UserId, preservedUser)
+        assertEquals(listOf(step2PassId), preservedPasswords)
+        assertEquals("auth.cutly.io", preservedDomain)
+    }
+
+    @Test
+    fun `autofill intercepts unlocked dataset for 2fa auto-copy only when enabled and totp matches`() {
+        val pw = DecryptedVaultItem(
+            id = "pw-1",
+            category = VaultCategory.PASSWORD,
+            title = "Cutly",
+            subtitle = "alice@cutly.io",
+            isFavorite = false,
+            createdAt = 1L,
+            updatedAt = 1L,
+            payload = VaultSecretPayload.PasswordAccount(
+                serviceName = "Cutly",
+                email = "alice@cutly.io",
+                password = "Secret!1",
+                websiteUrl = "https://cutly.io"
+            )
+        )
+        val totp = DecryptedVaultItem(
+            id = "totp-1",
+            category = VaultCategory.AUTHENTICATOR,
+            title = "Cutly",
+            subtitle = "alice@cutly.io",
+            isFavorite = false,
+            createdAt = 1L,
+            updatedAt = 1L,
+            payload = VaultSecretPayload.AuthenticatorAccount(
+                issuer = "Cutly",
+                accountName = "alice@cutly.io",
+                secretBase32 = "JBSWY3DPEHPK3PXP"
+            )
+        )
+
+        val disabledResult = com.example.features.autofill.VaultMintAutofillService.shouldInterceptDatasetFor2faAutoCopy(
+            autoCopy2faEnabled = false,
+            passwordItem = pw,
+            allItems = listOf(pw, totp),
+            trustedWebDomain = "cutly.io",
+            packageName = "com.android.chrome",
+            certSha256 = null,
+            linkedAppBindings = emptyMap(),
+            linkedWebBindings = emptyMap()
+        )
+        assertEquals(null, disabledResult)
+
+        val enabledResult = com.example.features.autofill.VaultMintAutofillService.shouldInterceptDatasetFor2faAutoCopy(
+            autoCopy2faEnabled = true,
+            passwordItem = pw,
+            allItems = listOf(pw, totp),
+            trustedWebDomain = "cutly.io",
+            packageName = "com.android.chrome",
+            certSha256 = null,
+            linkedAppBindings = emptyMap(),
+            linkedWebBindings = emptyMap()
+        )
+        assertEquals("totp-1", enabledResult?.id)
+    }
+
+    @Test
+    fun `vault session manager clears external flow grace on foreground so subsequent background locks`() {
+        var fakeElapsed = 1_000L
+        val session = VaultSessionManager(elapsedRealtimeProvider = { fakeElapsed })
+        session.updatePolicy(com.example.data.models.AutoLockTimeout.ONE_MINUTE, lockOnBg = true)
+        session.openSession(ByteArray(32) { 1 }, ByteArray(32) { 2 }, null)
+
+        session.beginExternalSystemFlow()
+        assertTrue(session.isExternalSystemFlowActive())
+
+        session.onAppBackgrounded()
+        assertTrue("Vault stays unlocked during external flow", session.isUnlocked())
+
+        fakeElapsed += 2_000L
+        session.onAppForegrounded()
+        assertFalse("Returning to foreground must clear external flow grace", session.isExternalSystemFlowActive())
+
+        session.onAppBackgrounded()
+        assertFalse("Subsequent normal background must lock vault", session.isUnlocked())
+    }
+
+    @Test
+    fun `manifest isolates AutofillSaveActivity taskAffinity`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val info = context.packageManager.getActivityInfo(
+            android.content.ComponentName(context, com.example.features.autofill.AutofillSaveActivity::class.java),
+            0
+        )
+        assertTrue(
+            "AutofillSaveActivity should use isolated empty taskAffinity for reliable overlay launch",
+            info.taskAffinity.isNullOrEmpty()
+        )
+    }
 }

@@ -62,6 +62,7 @@
         <activity
             android:name=".features.autofill.AutofillSaveActivity"
             android:exported="false"
+            android:taskAffinity=""
             android:theme="@style/Theme.VaultMint"
             android:excludeFromRecents="true" />
 

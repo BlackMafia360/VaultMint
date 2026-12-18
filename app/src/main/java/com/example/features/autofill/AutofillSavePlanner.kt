@@ -103,6 +103,7 @@ object AutofillSavePlanner {
         trackedWebDomain: String? = null
     ): ExtractedSaveSubmission {
         var usernameText = ""
+        var fallbackUsernameText = ""
         val passwordValuesById = LinkedHashMap<AutofillId, String>()
         val combinedPasswordIds = (fields.effectivePasswordIds() + trackedPasswordIds).distinct()
         val targetPasswordIds = combinedPasswordIds.toSet()
@@ -120,15 +121,31 @@ object AutofillSavePlanner {
                 else -> ""
             }
 
-            if (id != null && valueText.isNotEmpty()) {
+            if (valueText.isNotEmpty()) {
                 when {
-                    id in targetPasswordIds -> {
+                    id != null && id in targetPasswordIds -> {
                         if (!passwordValuesById.containsKey(id)) {
                             passwordValuesById[id] = valueText
                         }
                     }
-                    id == targetUsernameId -> {
+                    id != null && id == targetUsernameId -> {
                         if (usernameText.isEmpty()) usernameText = valueText
+                    }
+                    fallbackUsernameText.isEmpty() -> {
+                        val htmlAttrsList = node.htmlInfo?.attributes
+                            ?.map { it.first to it.second }
+                            .orEmpty()
+                        val cls = AssistStructureParser.classifyNode(
+                            hints = node.autofillHints?.toList().orEmpty(),
+                            inputType = node.inputType,
+                            idEntry = node.idEntry.orEmpty(),
+                            hintText = node.hint?.toString().orEmpty(),
+                            htmlTag = node.htmlInfo?.tag,
+                            htmlAttributes = htmlAttrsList
+                        )
+                        if (cls.isUsername) {
+                            fallbackUsernameText = valueText
+                        }
                     }
                 }
             }
@@ -143,9 +160,10 @@ object AutofillSavePlanner {
 
         val orderedPasswords = combinedPasswordIds.mapNotNull { passwordValuesById[it] }
         val passwordText = selectSubmittedPassword(orderedPasswords)
+        val finalUsername = usernameText.ifBlank { fallbackUsernameText }.trim()
 
         return ExtractedSaveSubmission(
-            username = usernameText.trim(),
+            username = finalUsername,
             password = passwordText,
             webDomain = fields.webDomain ?: trackedWebDomain?.trim()?.takeIf { it.isNotBlank() },
             packageName = fields.packageName,
@@ -215,11 +233,11 @@ object AutofillSavePlanner {
             val existingUser = p.username.trim().lowercase(Locale.US)
             val existingEmail = p.email.trim().lowercase(Locale.US)
             if (normUser.isBlank()) {
-                true
+                existingUser.isBlank() && existingEmail.isBlank()
             } else {
                 existingUser == normUser || existingEmail == normUser || (existingUser.isBlank() && existingEmail.isBlank())
             }
-        } ?: if (normUser.isBlank()) candidates.firstOrNull() else null
+        }
 
         val resolvedWebsiteUrl = when {
             overrideUrlClean.isNotBlank() -> {

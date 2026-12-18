@@ -1,8 +1,10 @@
 package com.example.features.autofill
 
+import android.app.ActivityOptions
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
+import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.OutcomeReceiver
 import androidx.annotation.RequiresApi
@@ -34,6 +36,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicInteger
 
 @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
 class VaultMintCredentialProviderService : CredentialProviderService() {
@@ -69,9 +72,10 @@ class VaultMintCredentialProviderService : CredentialProviderService() {
             }
             val pendingIntent = PendingIntent.getActivity(
                 this@VaultMintCredentialProviderService,
-                REQUEST_CODE_CREATE_PASSKEY,
+                nextRequestCode.getAndIncrement(),
                 intent,
-                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_CANCEL_CURRENT,
+                creatorBalOptionsBundle()
             )
             val entry = CreateEntry.Builder(
                 accountName = parsedInfo.second.ifBlank { "VaultMint Passkey" },
@@ -114,9 +118,10 @@ class VaultMintCredentialProviderService : CredentialProviderService() {
                 }
                 val pendingIntent = PendingIntent.getActivity(
                     this@VaultMintCredentialProviderService,
-                    REQUEST_CODE_UNLOCK_GET,
+                    nextRequestCode.getAndIncrement(),
                     unlockIntent,
-                    PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                    PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_CANCEL_CURRENT,
+                    creatorBalOptionsBundle()
                 )
                 val authAction = AuthenticationAction(
                     title = "Unlock VaultMint",
@@ -175,8 +180,15 @@ class VaultMintCredentialProviderService : CredentialProviderService() {
         const val EXTRA_RP_ID = "extra_cred_rp_id"
         const val EXTRA_USER_NAME = "extra_cred_user_name"
 
-        private const val REQUEST_CODE_CREATE_PASSKEY = 4101
-        private const val REQUEST_CODE_UNLOCK_GET = 4102
+        private val nextRequestCode = AtomicInteger(4100)
+
+        private fun creatorBalOptionsBundle(): Bundle {
+            return ActivityOptions.makeBasic().apply {
+                setPendingIntentCreatorBackgroundActivityStartMode(
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                )
+            }.toBundle()
+        }
 
         fun buildBeginGetResponse(
             context: android.content.Context,
@@ -187,7 +199,6 @@ class VaultMintCredentialProviderService : CredentialProviderService() {
             val responseBuilder = BeginGetCredentialResponse.Builder()
             val passkeys = allItems.filter { it.category == VaultCategory.PASSKEY }
             val passwords = allItems.filter { it.category == VaultCategory.PASSWORD }
-            var reqCode = 4200
 
             request.beginGetCredentialOptions.forEach { option ->
                 when (option) {
@@ -214,9 +225,10 @@ class VaultMintCredentialProviderService : CredentialProviderService() {
                             }
                             val pendingIntent = PendingIntent.getActivity(
                                 context,
-                                reqCode++,
+                                nextRequestCode.getAndIncrement(),
                                 intent,
-                                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_CANCEL_CURRENT,
+                                creatorBalOptionsBundle()
                             )
                             val entry = PublicKeyCredentialEntry.Builder(
                                 context = context,
@@ -260,9 +272,10 @@ class VaultMintCredentialProviderService : CredentialProviderService() {
                             }
                             val pendingIntent = PendingIntent.getActivity(
                                 context,
-                                reqCode++,
+                                nextRequestCode.getAndIncrement(),
                                 intent,
-                                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_CANCEL_CURRENT,
+                                creatorBalOptionsBundle()
                             )
                             val entry = PasswordCredentialEntry.Builder(
                                 context = context,

@@ -15,12 +15,14 @@ import kotlinx.coroutines.launch
 class VaultMintLockTileService : TileService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var listenJob: kotlinx.coroutines.Job? = null
 
     override fun onStartListening() {
         super.onStartListening()
         val app = application as? VaultMintApplication ?: return
         syncTileState(app.container.sessionManager.lockState.value)
-        scope.launch {
+        listenJob?.cancel()
+        listenJob = scope.launch {
             app.container.sessionManager.lockState.collectLatest { state ->
                 syncTileState(state)
             }
@@ -29,7 +31,8 @@ class VaultMintLockTileService : TileService() {
 
     override fun onStopListening() {
         super.onStopListening()
-        scope.launch { }.cancel()
+        listenJob?.cancel()
+        listenJob = null
     }
 
     override fun onClick() {

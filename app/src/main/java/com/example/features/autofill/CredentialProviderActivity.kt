@@ -110,31 +110,49 @@ class CredentialProviderActivity : FragmentActivity() {
                     },
                     onLaunchBiometric = { onUnlocked -> launchBiometric(app, onUnlocked) },
                     onAuthorized = {
-                        when {
-                            action == VaultMintCredentialProviderService.ACTION_CREATE_PASSKEY && createRequest != null -> {
-                                handleCreatePasskey(app, createRequest)
+                        try {
+                            when {
+                                action == VaultMintCredentialProviderService.ACTION_CREATE_PASSKEY && createRequest != null -> {
+                                    handleCreatePasskey(app, createRequest)
+                                }
+                                action == VaultMintCredentialProviderService.ACTION_UNLOCK_GET_CREDENTIALS && beginGetRequest != null -> {
+                                    val all = app.container.vaultRepository.getAllDecryptedItems()
+                                    val linkedBindings = app.container.preferencesStore.getLinkedAppBindings()
+                                    val response = VaultMintCredentialProviderService.buildBeginGetResponse(
+                                        context = this,
+                                        request = beginGetRequest,
+                                        allItems = all,
+                                        linkedAppBindings = linkedBindings
+                                    )
+                                    val result = Intent()
+                                    PendingIntentHandler.setBeginGetCredentialResponse(result, response)
+                                    setResult(Activity.RESULT_OK, result)
+                                    finish()
+                                }
+                                action == VaultMintCredentialProviderService.ACTION_GET_PASSKEY && getRequest != null -> {
+                                    handleGetPasskey(app, itemId, getRequest)
+                                }
+                                action == VaultMintCredentialProviderService.ACTION_GET_PASSWORD -> {
+                                    handleGetPassword(app, itemId)
+                                }
+                                else -> finishCanceled(action)
                             }
-                            action == VaultMintCredentialProviderService.ACTION_UNLOCK_GET_CREDENTIALS && beginGetRequest != null -> {
-                                val all = app.container.vaultRepository.getAllDecryptedItems()
-                                val linkedBindings = app.container.preferencesStore.getLinkedAppBindings()
-                                val response = VaultMintCredentialProviderService.buildBeginGetResponse(
-                                    context = this,
-                                    request = beginGetRequest,
-                                    allItems = all,
-                                    linkedAppBindings = linkedBindings
+                        } catch (t: Throwable) {
+                            val result = Intent()
+                            val msg = t.localizedMessage ?: "Credential operation failed"
+                            if (action == VaultMintCredentialProviderService.ACTION_CREATE_PASSKEY) {
+                                PendingIntentHandler.setCreateCredentialException(
+                                    result,
+                                    androidx.credentials.exceptions.CreateCredentialUnknownException(msg)
                                 )
-                                val result = Intent()
-                                PendingIntentHandler.setBeginGetCredentialResponse(result, response)
-                                setResult(Activity.RESULT_OK, result)
-                                finish()
+                            } else {
+                                PendingIntentHandler.setGetCredentialException(
+                                    result,
+                                    GetCredentialUnknownException(msg)
+                                )
                             }
-                            action == VaultMintCredentialProviderService.ACTION_GET_PASSKEY && getRequest != null -> {
-                                handleGetPasskey(app, itemId, getRequest)
-                            }
-                            action == VaultMintCredentialProviderService.ACTION_GET_PASSWORD -> {
-                                handleGetPassword(app, itemId)
-                            }
-                            else -> finishCanceled(action)
+                            setResult(Activity.RESULT_OK, result)
+                            finish()
                         }
                     },
                     onCancel = { finishCanceled(action) }
