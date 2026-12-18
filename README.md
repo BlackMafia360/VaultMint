@@ -1,3 +1,6 @@
+<meta name="google-site-verification" content="fs6IC1S4YJtLCs68zt09Kt3D2jhfkB2joosYXDaMn6Q" />
+
+
 # VaultMint
 
 **Your Secrets. One Secure Vault.**
