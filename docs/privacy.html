@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — VaultMint</title>
+  <meta name="description" content="Privacy Policy for VaultMint: offline-first Android password manager, 2FA authenticator, and encrypted cookie vault with zero telemetry." />
+  <meta name="robots" content="index, follow" />
+  <link rel="canonical" href="https://blackmafia360.github.io/VaultMint/privacy.html" />
+  <style>
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: #0b1116;
+      color: #eef4f7;
+      line-height: 1.65;
+    }
+    .container {
+      max-width: 780px;
+      margin: 0 auto;
+      padding: 40px 20px 64px;
+    }
+    a { color: #2dd4bf; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .card {
+      background: #121b22;
+      border: 1px solid #253645;
+      border-radius: 16px;
+      padding: 24px;
+      margin-top: 20px;
+    }
+    h1 { margin: 12px 0 8px; font-size: 2rem; }
+    h2 { font-size: 1.15rem; margin-top: 20px; }
+    p, li { color: #c4d3de; }
+    code {
+      background: #18242e;
+      padding: 2px 6px;
+      border-radius: 6px;
+      color: #eef4f7;
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <a href="./">&larr; Back to VaultMint Home</a>
+    <h1>Privacy Policy — VaultMint</h1>
+    <p>VaultMint is built on a strict <strong>privacy-first, offline-first</strong> architecture.</p>
+
+    <div class="card">
+      <h2>Zero VaultMint Servers or Analytics</h2>
+      <ul>
+        <li><strong>No Proprietary Backend:</strong> VaultMint operates locally on your Android device. There are no VaultMint user accounts, remote master password checks, or developer servers.</li>
+        <li><strong>No Tracking or Ads:</strong> VaultMint contains zero ad networks, zero behavioral analytics, and zero crash-telemetry trackers.</li>
+      </ul>
+
+      <h2>Android Permissions &amp; Third-Party Disclosure</h2>
+      <ul>
+        <li><code>CAMERA</code>: Used strictly on-device when scanning 2FA QR codes. Decoding runs locally via Google ML Kit Barcode Scanning; camera frames and 2FA secrets never leave your device.</li>
+        <li><code>USE_BIOMETRIC</code>: Used solely with Android Keystore to unwrap your local vault encryption key on-device.</li>
+        <li><code>INTERNET</code> / <code>ACCESS_NETWORK_STATE</code>: Used only when you explicitly connect your own Google Drive account to store/restore encrypted <code>.vmvault</code> backups, or when you manually run an optional k-anonymity password breach check.</li>
+      </ul>
+
+      <h2>Optional Breach Check (k-Anonymity) &amp; Google Drive Backups</h2>
+      <ul>
+        <li><strong>HIBP k-Anonymity Check:</strong> Only the first 5 characters of a password's SHA-1 hash prefix are queried against Have I Been Pwned; full passwords and full hashes never leave your device.</li>
+        <li><strong>Google Drive AppData:</strong> Backups uploaded to your Drive <code>appDataFolder</code> are encrypted locally beforehand using Argon2id + AES-256-GCM.</li>
+      </ul>
+    </div>
+  </main>
+</body>
+</html>

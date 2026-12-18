@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="google-site-verification" content="fs6IC1S4YJtLCs68zt09Kt3D2jhfkB2joosYXDaMn6Q" />
+  <title>VaultMint — Offline-First Android Password Manager, Passkeys &amp; 2FA Authenticator</title>
+  <meta name="description" content="VaultMint is an open-source, offline-first Android password manager, FIDO2 passkey provider, encrypted website cookie vault, and 2FA TOTP authenticator powered by Argon2id, AES-256-GCM, and SQLCipher." />
+  <meta name="keywords" content="VaultMint, Android password manager, offline password manager, open source password manager, 2FA authenticator, TOTP, FIDO2 passkey provider, encrypted cookie vault, Argon2id, AES-256-GCM, SQLCipher" />
+  <meta name="robots" content="index, follow" />
+  <link rel="canonical" href="https://blackmafia360.github.io/VaultMint/" />
+
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://blackmafia360.github.io/VaultMint/" />
+  <meta property="og:title" content="VaultMint — Offline-First Android Password Manager &amp; 2FA Vault" />
+  <meta property="og:description" content="Zero telemetry, Argon2id + AES-256-GCM encryption, SQLCipher database, FIDO2 Passkeys, Android Autofill, encrypted cookie storage, and TOTP authenticator." />
+  <meta property="og:image" content="https://blackmafia360.github.io/VaultMint/screenshots/dashboard.jpg" />
+
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="VaultMint — Offline-First Android Password Manager" />
+  <meta name="twitter:description" content="Open-source Android password manager, 2FA TOTP authenticator, passkey provider, and encrypted cookie vault." />
+  <meta name="twitter:image" content="https://blackmafia360.github.io/VaultMint/screenshots/dashboard.jpg" />
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "VaultMint",
+    "operatingSystem": "Android",
+    "applicationCategory": "SecurityApplication",
+    "description": "Offline-first open-source Android password manager, 2FA TOTP authenticator, FIDO2 passkey provider, and encrypted cookie vault built with Kotlin and Jetpack Compose.",
+    "url": "https://blackmafia360.github.io/VaultMint/",
+    "downloadUrl": "https://github.com/blackmafia360/VaultMint/releases/latest",
+    "softwareVersion": "1.0",
+    "license": "https://www.apache.org/licenses/LICENSE-2.0",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    }
+  }
+  </script>
+
+  <style>
+    :root {
+      --bg: #0b1116;
+      --surface: #121b22;
+      --surface-alt: #18242e;
+      --border: #253645;
+      --text: #eef4f7;
+      --muted: #9eb3c2;
+      --accent: #2dd4bf;
+      --accent-dark: #0f766e;
+      --accent-soft: rgba(45, 212, 191, 0.12);
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, Cantarell, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .container {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+    header.nav {
+      border-bottom: 1px solid var(--border);
+      background: rgba(11, 17, 22, 0.9);
+      backdrop-filter: blur(10px);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .nav-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 64px;
+      gap: 16px;
+      flex-wrap: wrap;
+      padding: 10px 0;
+    }
+    .brand {
+      font-weight: 750;
+      font-size: 1.2rem;
+      color: var(--text);
+      letter-spacing: -0.02em;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand-dot {
+      width: 12px;
+      height: 12px;
+      border-radius: 999px;
+      background: var(--accent);
+      box-shadow: 0 0 14px var(--accent);
+    }
+    .nav-links {
+      display: flex;
+      gap: 20px;
+      flex-wrap: wrap;
+      font-size: 0.95rem;
+    }
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover { color: var(--text); text-decoration: none; }
+
+    .hero {
+      padding: 64px 0 48px;
+      text-align: center;
+      background: radial-gradient(circle at top center, rgba(45, 212, 191, 0.14), transparent 60%);
+    }
+    .badge {
+      display: inline-block;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      border: 1px solid rgba(45, 212, 191, 0.35);
+      color: var(--accent);
+      font-size: 0.85rem;
+      font-weight: 600;
+      margin-bottom: 18px;
+    }
+    h1 {
+      font-size: clamp(2rem, 5vw, 3.2rem);
+      line-height: 1.15;
+      margin: 0 auto 16px;
+      max-width: 780px;
+      letter-spacing: -0.03em;
+    }
+    .hero p {
+      max-width: 700px;
+      margin: 0 auto 28px;
+      color: var(--muted);
+      font-size: 1.08rem;
+    }
+    .cta-row {
+      display: flex;
+      justify-content: center;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 13px 22px;
+      border-radius: 12px;
+      font-weight: 650;
+      font-size: 0.98rem;
+      transition: transform 0.15s ease, opacity 0.15s ease;
+    }
+    .btn:hover { transform: translateY(-1px); text-decoration: none; }
+    .btn-primary {
+      background: var(--accent);
+      color: #06211e;
+    }
+    .btn-secondary {
+      background: var(--surface-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+
+    section { padding: 48px 0; }
+    .section-title {
+      font-size: 1.75rem;
+      margin: 0 0 10px;
+      letter-spacing: -0.02em;
+    }
+    .section-sub {
+      color: var(--muted);
+      margin: 0 0 28px;
+      max-width: 720px;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 18px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px;
+    }
+    .card h3 {
+      margin: 0 0 8px;
+      font-size: 1.06rem;
+      color: var(--text);
+    }
+    .card p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.94rem;
+    }
+
+    .screenshots-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 20px;
+    }
+    figure.shot {
+      margin: 0;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 14px;
+      text-align: center;
+    }
+    figure.shot img {
+      width: 100%;
+      max-width: 260px;
+      height: auto;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      display: block;
+      margin: 0 auto 10px;
+    }
+    figure.shot figcaption {
+      font-size: 0.9rem;
+      color: var(--muted);
+      font-weight: 500;
+    }
+
+    .pill-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .pill {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 8px 14px;
+      font-size: 0.9rem;
+      color: var(--text);
+    }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 32px 0 44px;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+    .footer-inner {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="./">
+        <span class="brand-dot" aria-hidden="true"></span>
+        VaultMint
+      </a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="#features">Features</a>
+        <a href="#categories">Categories</a>
+        <a href="#screenshots">Screenshots</a>
+        <a href="#security">Security</a>
+        <a href="privacy.html">Privacy Policy</a>
+        <a href="https://github.com/blackmafia360/VaultMint">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <span class="badge">Open Source • Apache 2.0 • Native Android (Kotlin + Compose)</span>
+        <h1>Your Secrets. One Secure Vault.</h1>
+        <p>
+          VaultMint is a lightweight, offline-first Android password manager, FIDO2 passkey provider,
+          encrypted website cookie vault, and 2FA TOTP authenticator—built without proprietary cloud
+          servers, ads, subscriptions, or trackers.
+        </p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="https://github.com/blackmafia360/VaultMint/releases/latest">Download Latest APK</a>
+          <a class="btn btn-secondary" href="https://github.com/blackmafia360/VaultMint">Explore Source Code</a>
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="container">
+        <h2 class="section-title">Everything You Need—Without Cloud Lock-In</h2>
+        <p class="section-sub">
+          Designed for privacy-conscious Android users who want complete local control alongside modern autofill and backup convenience.
+        </p>
+        <div class="grid">
+          <article class="card">
+            <h3>Android Autofill &amp; 2FA Auto-Copy</h3>
+            <p>Save and autofill logins across Chrome, Firefox, Brave, Edge, Samsung Internet, Opera, Vivaldi, DuckDuckGo, and native Android apps with verified browser certificate pinning and optional automatic 2FA code copying.</p>
+          </article>
+          <article class="card">
+            <h3>Android 14+ Passkey Provider</h3>
+            <p>Create and sign in with hardware-integrated FIDO2 / WebAuthn EC P-256 passkeys through Android's native Credential Manager system.</p>
+          </article>
+          <article class="card">
+            <h3>Integrated 2FA Authenticator</h3>
+            <p>RFC 6238 TOTP generator supporting SHA1, SHA256, and SHA512, custom folders, next-code preview, local ML Kit QR scanning, and QR export.</p>
+          </article>
+          <article class="card">
+            <h3>Encrypted Website Cookie Vault</h3>
+            <p>Store Cookie-Editor JSON, Netscape cookies.txt, or raw HTTP Cookie headers encrypted inside your vault with automatic parsing, expiration preview, and one-tap copy.</p>
+          </article>
+          <article class="card">
+            <h3>Security Audit &amp; Breach Check</h3>
+            <p>Live 0–100 Vault Security Score detecting reused, weak, old (180+ days), and 2FA-missing accounts, plus optional privacy-preserving k-anonymity HIBP breach checks.</p>
+          </article>
+          <article class="card">
+            <h3>Encrypted Backups &amp; CSV Importer</h3>
+            <p>Export or restore self-contained Argon2id + AES-256-GCM <code>.vmvault</code> backups offline or via your own Google Drive AppData folder, plus import Chrome/Bitwarden/Generic CSVs with Merge or Replace.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="categories">
+      <div class="container">
+        <h2 class="section-title">12 Encrypted Vault Categories</h2>
+        <p class="section-sub">Keep all sensitive credentials organized in a single SQLCipher-encrypted database.</p>
+        <div class="pill-list">
+          <span class="pill">Passwords &amp; Logins (with 10-version History)</span>
+          <span class="pill">2FA Authenticator (TOTP)</span>
+          <span class="pill">Passkeys (FIDO2 / WebAuthn)</span>
+          <span class="pill">Website Cookies</span>
+          <span class="pill">Bank Cards</span>
+          <span class="pill">Crypto Wallets</span>
+          <span class="pill">Software Licenses</span>
+          <span class="pill">Recovery Codes</span>
+          <span class="pill">API Keys &amp; Tokens</span>
+          <span class="pill">Secure Notes</span>
+          <span class="pill">Wi-Fi &amp; Networks (with QR Share)</span>
+          <span class="pill">Personal Information</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="screenshots">
+      <div class="container">
+        <h2 class="section-title">App Screenshots</h2>
+        <p class="section-sub">Built natively with Jetpack Compose, Material Design 3, Dark/Light modes, and Android 12+ Dynamic Material You.</p>
+        <div class="screenshots-grid">
+          <figure class="shot">
+            <img src="screenshots/dashboard.jpg" alt="VaultMint Home Security Dashboard and Security Score" loading="lazy" />
+            <figcaption>Home Dashboard &amp; Security Score</figcaption>
+          </figure>
+          <figure class="shot">
+            <img src="screenshots/vault.jpg" alt="VaultMint 12-Category Encrypted Vault" loading="lazy" />
+            <figcaption>Encrypted Vault &amp; Categories</figcaption>
+          </figure>
+          <figure class="shot">
+            <img src="screenshots/authenticator.jpg" alt="VaultMint 2FA Authenticator and Custom Folders" loading="lazy" />
+            <figcaption>2FA Authenticator &amp; Folders</figcaption>
+          </figure>
+          <figure class="shot">
+            <img src="screenshots/generator.jpg" alt="VaultMint Password and Diceware Passphrase Generator" loading="lazy" />
+            <figcaption>Password &amp; Passphrase Generator</figcaption>
+          </figure>
+          <figure class="shot">
+            <img src="screenshots/settings.jpg" alt="VaultMint Security Settings" loading="lazy" />
+            <figcaption>Security Settings &amp; Screen Protection</figcaption>
+          </figure>
+          <figure class="shot">
+            <img src="screenshots/settings2.jpg" alt="VaultMint Backup, CSV Import and Autofill" loading="lazy" />
+            <figcaption>Backups, CSV Import &amp; Autofill</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="security">
+      <div class="container">
+        <h2 class="section-title">Zero-Knowledge Local Security Architecture</h2>
+        <p class="section-sub">
+          Your Master Password is never stored in plaintext, never logged, and never transmitted to any server.
+        </p>
+        <div class="grid">
+          <article class="card">
+            <h3>Argon2id + AES-256-GCM</h3>
+            <p>Master Passwords derive a Key Encryption Key via Argon2id, unwrapping a 256-bit Data Encryption Key used with unique 96-bit nonces and item-bound AAD.</p>
+          </article>
+          <article class="card">
+            <h3>SQLCipher + OS Backup Exclusion</h3>
+            <p>Room storage is encrypted at rest via SQLCipher, with Android system auto-backup explicitly disabled so unencrypted device extraction cannot pull your vault.</p>
+          </article>
+          <article class="card">
+            <h3>Biometric, Quick PIN &amp; Screen Shield</h3>
+            <p>Hardware Keystore biometric unlock and Quick PIN (auto-wiped after 10 wrong attempts), gated by Master Password after device reboot, plus default-ON <code>FLAG_SECURE</code> screenshot protection and Quick Settings lock tile.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <span>VaultMint • Open Source under Apache License 2.0</span>
+      <div class="nav-links">
+        <a href="privacy.html">Privacy Policy</a>
+        <a href="https://github.com/blackmafia360/VaultMint">Source Repository</a>
+        <a href="https://github.com/blackmafia360/VaultMint/releases">Releases</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
