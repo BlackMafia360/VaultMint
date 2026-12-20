@@ -335,12 +335,35 @@ fun VaultItemDetailScreen(
 
     item?.let { loaded ->
         if (showFolderDialog) {
+            val emailRegex = remember { Regex("[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}") }
+            val suggestedEmail = remember(loaded) {
+                val direct = when (val p = loaded.payload) {
+                    is VaultSecretPayload.PasswordAccount -> listOf(p.email, p.username, p.notes)
+                    is VaultSecretPayload.AuthenticatorAccount -> listOf(p.accountName)
+                    is VaultSecretPayload.RecoveryCodes -> listOf(p.notes)
+                    is VaultSecretPayload.CookieSession -> listOf(p.accountLabel, p.notes)
+                    is VaultSecretPayload.SoftwareLicense -> listOf(p.registeredEmail, p.notes)
+                    is VaultSecretPayload.PersonalInfo -> listOf(p.email, p.additionalInfo)
+                    else -> listOf(loaded.subtitle)
+                }
+                direct.firstNotNullOfOrNull { text ->
+                    emailRegex.find(text)?.value
+                } ?: loaded.subtitle.takeIf { it.contains('@') && !it.contains(' ') }
+            }
+            val startBrowseFolder = remember(loaded.folderName) {
+                val norm = VaultFolderPath.normalize(loaded.folderName)
+                when {
+                    norm.isEmpty() -> null
+                    VaultFolderPath.segments(norm).size == 1 -> norm
+                    else -> VaultFolderPath.parentOf(norm)
+                }
+            }
             MoveToFolderDialog(
                 title = "Move \"${loaded.title}\"",
                 existingFolders = folders,
                 currentFolder = loaded.folderName,
-                initialBrowseFolder = loaded.folderName.takeIf { it.isNotBlank() }?.let(VaultFolderPath::parentOf),
-                suggestedSubfolderName = loaded.subtitle.takeIf { it.contains('@') && !it.contains(' ') },
+                initialBrowseFolder = startBrowseFolder,
+                suggestedSubfolderName = suggestedEmail,
                 allItems = allItems,
                 onDismiss = { showFolderDialog = false },
                 onSelectFolder = { nextFolder ->
@@ -386,6 +409,16 @@ fun VaultItemDetailScreen(
                                 imageVector = if (loaded.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
                                 contentDescription = stringResource(R.string.action_favorite),
                                 tint = if (loaded.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = { showFolderDialog = true },
+                            modifier = Modifier.testTag("detail_move_button")
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Outlined.DriveFileMove,
+                                contentDescription = "Move to folder",
+                                tint = MaterialTheme.colorScheme.primary
                             )
                         }
                         IconButton(

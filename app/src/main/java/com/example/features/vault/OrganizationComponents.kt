@@ -496,8 +496,8 @@ fun MoveToFolderDialog(
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp)
                                         .clickable {
-                                            if (subCount > 0) {
-                                                // Drill into folder first so user sees all email subfolders inside (e.g. GitHub -> emails)
+                                            if (subCount > 0 || (browseFolder == null && isCurrent)) {
+                                                // Drill inside so user sees emails or can add a new email subfolder inside
                                                 browseFolder = folder
                                                 folderQuery = ""
                                             } else {
@@ -523,7 +523,13 @@ fun MoveToFolderDialog(
                                         )
                                         if (subCount > 0) {
                                             Text(
-                                                "$subCount ${if (subCount == 1) "email" else "emails"} • Tap to choose",
+                                                "$subCount ${if (subCount == 1) "email" else "emails"} • Tap to open",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        } else if (browseFolder == null && isCurrent) {
+                                            Text(
+                                                "Tap to add email inside",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.primary
                                             )
@@ -532,7 +538,7 @@ fun MoveToFolderDialog(
                                     if (isCurrent) {
                                         Icon(Icons.Outlined.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)
                                     }
-                                    if (subCount > 0) {
+                                    if (subCount > 0 || browseFolder == null) {
                                         IconButton(
                                             onClick = {
                                                 browseFolder = folder
@@ -544,21 +550,6 @@ fun MoveToFolderDialog(
                                                 imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                                                 contentDescription = "Open $display",
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    } else {
-                                        IconButton(
-                                            onClick = {
-                                                browseFolder = folder
-                                                folderQuery = ""
-                                            },
-                                            modifier = Modifier.minimumInteractiveComponentSize()
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.CreateNewFolder,
-                                                contentDescription = "Add email inside $display",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(18.dp)
                                             )
                                         }
                                     }

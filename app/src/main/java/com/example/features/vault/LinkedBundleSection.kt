@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.outlined.AlternateEmail
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -87,16 +88,40 @@ internal fun ItemOrganizationChipsBar(
     ) {
         AssistChip(
             onClick = onChangeFolderClick,
-            leadingIcon = { Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(16.dp)) },
+            leadingIcon = {
+                Icon(
+                    Icons.Outlined.Folder,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+            },
             label = {
                 Text(
-                    if (folderName.isBlank()) "Move to Folder"
+                    if (folderName.isBlank()) "No Folder"
                     else VaultFolderPath.displayBreadcrumb(folderName),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             },
             modifier = Modifier.testTag("detail_folder_chip")
+        )
+        AssistChip(
+            onClick = onChangeFolderClick,
+            leadingIcon = {
+                Icon(
+                    Icons.AutoMirrored.Outlined.DriveFileMove,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            label = {
+                Text(
+                    "Move",
+                    color = MaterialTheme.colorScheme.primary
+                )
+            },
+            modifier = Modifier.testTag("detail_move_chip")
         )
     }
 }

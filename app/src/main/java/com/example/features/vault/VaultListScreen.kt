@@ -157,6 +157,7 @@ fun VaultListScreen(
     var createFolderParent by remember { mutableStateOf<String?>(null) }
     var folderActionTarget by remember { mutableStateOf<String?>(null) }
     var renameTargetFolder by remember { mutableStateOf<String?>(null) }
+    var singleMoveTarget by remember { mutableStateOf<VaultItemSummary?>(null) }
 
     val authById = remember(authenticatorAccounts) {
         authenticatorAccounts.associateBy { it.id }
@@ -430,6 +431,34 @@ fun VaultListScreen(
                 selectionModeActive = false
                 selectedIds = emptySet()
                 onMoveItemsToFolder(idsSnapshot, targetFolder)
+            }
+        )
+    }
+
+    singleMoveTarget?.let { targetItem ->
+        val suggestedEmail = remember(targetItem) {
+            targetItem.subtitle.takeIf { it.contains('@') && !it.contains(' ') }
+        }
+        val startBrowseFolder = remember(targetItem.folderName) {
+            val norm = VaultFolderPath.normalize(targetItem.folderName)
+            when {
+                norm.isEmpty() -> null
+                VaultFolderPath.segments(norm).size == 1 -> norm
+                else -> VaultFolderPath.parentOf(norm)
+            }
+        }
+        MoveToFolderDialog(
+            title = "Move \"${targetItem.title}\"",
+            existingFolders = folders,
+            currentFolder = targetItem.folderName,
+            initialBrowseFolder = startBrowseFolder,
+            suggestedSubfolderName = suggestedEmail,
+            allItems = allItems,
+            onDismiss = { singleMoveTarget = null },
+            onSelectFolder = { targetFolder ->
+                val id = targetItem.id
+                singleMoveTarget = null
+                onMoveItemsToFolder(setOf(id), targetFolder)
             }
         )
     }
@@ -1195,10 +1224,7 @@ fun VaultListScreen(
                                     (isSearchingOrFiltering || (activeRealFolder == null && showAllItemsAtRoot))
                                 val showMetaRow = showFolderBadge ||
                                     selectedCategory == null ||
-                                    (!inSelectionMode && (
-                                        item.category == VaultCategory.PASSWORD ||
-                                            item.category == VaultCategory.COOKIE
-                                        ))
+                                    !inSelectionMode
                                 if (showMetaRow) {
                                     Row(
                                         modifier = Modifier
@@ -1225,6 +1251,19 @@ fun VaultListScreen(
                                         }
                                         if (!inSelectionMode) {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                                IconButton(
+                                                    onClick = { singleMoveTarget = item },
+                                                    modifier = Modifier
+                                                        .minimumInteractiveComponentSize()
+                                                        .testTag("vault_item_move_${item.id}")
+                                                ) {
+                                                    Icon(
+                                                        Icons.AutoMirrored.Outlined.DriveFileMove,
+                                                        contentDescription = "Move ${item.title} to folder",
+                                                        modifier = Modifier.size(18.dp),
+                                                        tint = MaterialTheme.colorScheme.primary
+                                                    )
+                                                }
                                                 when (item.category) {
                                                     VaultCategory.PASSWORD -> {
                                                         if (item.subtitle.isNotBlank()) {
