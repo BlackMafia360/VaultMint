@@ -154,4 +154,193 @@ object VaultFolderPath {
             ?.key
             ?.let { winningLower -> emails.firstOrNull { it.equals(winningLower, ignoreCase = true) } }
     }
+
+    private val genericMatchStopWords = setOf(
+        "recovery", "codes", "code", "backup", "unused", "general", "password", "passwords",
+        "login", "logins", "2fa", "totp", "auth", "authenticator", "cookie", "cookies",
+        "note", "notes", "key", "keys", "account", "accounts", "info", "main", "new",
+        "of", "the", "and", "for", "with", "from", "to", "in", "on", "my", "all"
+    )
+
+    private fun extractMatchSignals(hints: Collection<String>): Pair<Set<String>, Set<String>> {
+        val fullEmails = LinkedHashSet<String>()
+        val localEmailParts = LinkedHashSet<String>()
+        val wordTokens = LinkedHashSet<String>()
+
+        for (raw in hints) {
+            val cleaned = raw.trim().lowercase()
+            if (cleaned.isEmpty()) continue
+            if (cleaned.contains('@') && !cleaned.contains(' ')) {
+                fullEmails.add(cleaned)
+                val local = cleaned.substringBefore('@').trim()
+                if (local.length >= 4 && local !in genericMatchStopWords) {
+                    localEmailParts.add(local)
+                }
+            } else {
+                // Split on common separators while preserving service names like "proton" or "github"
+                val parts = cleaned.split(Regex("[\\s/›\\-_.,:;()]+"))
+                for (part in parts) {
+                    if (part.contains('@')) {
+                        fullEmails.add(part)
+                        val local = part.substringBefore('@').trim()
+                        if (local.length >= 4 && local !in genericMatchStopWords) {
+                            localEmailParts.add(local)
+                        }
+                    } else if (part.length >= 2 && part !in genericMatchStopWords) {
+                        wordTokens.add(part)
+                    }
+                }
+            }
+        }
+        return (fullEmails + localEmailParts) to wordTokens
+    }
+
+    private fun scoreTextAgainstSignals(
+        titleLower: String,
+        subtitleLower: String,
+        fullEmails: Set<String>,
+        localParts: Set<String>,
+        tokens: Set<String>,
+        isFolderMatch: Boolean
+    ): Int {
+        var score = 0
+        for (email in fullEmails) {
+            if (subtitleLower == email || titleLower == email) {
+                score += 120
+                break
+            } else if (subtitleLower.contains(email) || titleLower.contains(email)) {
+                score += 100
+                break
+            }
+        }
+        if (score == 0) {
+            for (local in localParts) {
+                if (subtitleLower.contains(local) || titleLower.contains(local)) {
+                    score += 60
+                    break
+                }
+            }
+        }
+        var bestTokenScore = 0
+        for (token in tokens) {
+            if (token.length < 3 && titleLower != token) continue
+            val candidateScore = when {
+                titleLower == token -> if (isFolderMatch) 65 else 70
+                titleLower.split(Regex("[\\s/\\-_.,:;()]+")).any { it == token } -> 55
+                token.length >= 3 && titleLower.contains(token) -> 45
+                token.length >= 3 && subtitleLower.contains(token) -> 20
+                else -> 0
+            }
+            if (candidateScore > bestTokenScore) bestTokenScore = candidateScore
+        }
+        score += bestTokenScore
+        return score
+    }
+
+    /**
+     * Scores how strongly [item] belongs in [targetFolder] (e.g. "Github/ariyankhan2837@yahoo.com").
+     * Higher scores should be ranked first when pulling existing items into a folder.
+     */
+    fun scoreItemMatchForFolder(item: VaultItemSummary, targetFolder: String): Int {
+        val cleanTarget = normalize(targetFolder)
+        if (cleanTarget.isEmpty()) return 0
+
+        val segs = segments(cleanTarget)
+        val fullEmails = LinkedHashSet<String>()
+        val localParts = LinkedHashSet<String>()
+        val tokens = LinkedHashSet<String>()
+        for (seg in segs) {
+            val (emailSignals, wordSignals) = extractMatchSignals(listOf(seg))
+            for (sig in emailSignals) {
+                if (sig.contains('@')) fullEmails.add(sig) else localParts.add(sig)
+            }
+            tokens.addAll(wordSignals)
+        }
+
+        val titleLower = item.title.trim().lowercase()
+        val subtitleLower = item.subtitle.trim().lowercase()
+        var score = scoreTextAgainstSignals(
+            titleLower = titleLower,
+            subtitleLower = subtitleLower,
+            fullEmails = fullEmails,
+            localParts = localParts,
+            tokens = tokens,
+            isFolderMatch = true
+        )
+
+        val parent = parentOf(cleanTarget)
+        val root = rootOf(cleanTarget)
+        if (item.folderName.isNotBlank()) {
+            if (parent != null && isDirectMatch(item.folderName, parent)) {
+                score += 35
+            } else if (root.isNotEmpty() && isInsideOrEqual(item.folderName, root) && !isDirectMatch(item.folderName, cleanTarget)) {
+                score += 15
+            }
+        } else if (score > 0) {
+            // Boost matching unfiled items slightly ahead of matches already in another folder
+            score += 10
+        }
+
+        return score
+    }
+
+    /**
+     * Scores how strongly [candidate] is the matching parent account for an item described by [hints]
+     * (title/issuer, account/email, and folder path segments).
+     */
+    fun scoreParentMatch(candidate: VaultItemSummary, hints: Collection<String>): Int {
+        if (hints.isEmpty()) return 0
+
+        val fullEmails = LinkedHashSet<String>()
+        val localParts = LinkedHashSet<String>()
+        val tokens = LinkedHashSet<String>()
+        val folderHints = LinkedHashSet<String>()
+
+        for (raw in hints) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) continue
+            if (trimmed.contains('/')) {
+                folderHints.add(normalize(trimmed))
+                val (emailSignals, wordSignals) = extractMatchSignals(segments(trimmed))
+                for (sig in emailSignals) {
+                    if (sig.contains('@')) fullEmails.add(sig) else localParts.add(sig)
+                }
+                tokens.addAll(wordSignals)
+            } else {
+                val (emailSignals, wordSignals) = extractMatchSignals(listOf(trimmed))
+                for (sig in emailSignals) {
+                    if (sig.contains('@')) fullEmails.add(sig) else localParts.add(sig)
+                }
+                tokens.addAll(wordSignals)
+            }
+        }
+
+        val titleLower = candidate.title.trim().lowercase()
+        val subtitleLower = candidate.subtitle.trim().lowercase()
+        var score = scoreTextAgainstSignals(
+            titleLower = titleLower,
+            subtitleLower = subtitleLower,
+            fullEmails = fullEmails,
+            localParts = localParts,
+            tokens = tokens,
+            isFolderMatch = false
+        )
+
+        if (candidate.folderName.isNotBlank()) {
+            val candFolder = normalize(candidate.folderName)
+            val candRoot = rootOf(candFolder).lowercase()
+            val exactFolderMatch = folderHints.any { isEqual(candFolder, it) } ||
+                tokens.any { it.length >= 3 && candFolder.lowercase() == it }
+            val rootFolderMatch = tokens.any { it.length >= 3 && candRoot == it } ||
+                folderHints.any { isInsideOrEqual(candFolder, rootOf(it)) }
+            score += when {
+                exactFolderMatch -> 45
+                rootFolderMatch -> 30
+                else -> 0
+            }
+        }
+
+        return score
+    }
 }
+

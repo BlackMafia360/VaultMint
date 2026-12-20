@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.Label
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Checklist
@@ -55,6 +56,7 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -82,6 +84,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.CachedAuthenticatorAccount
@@ -154,6 +157,7 @@ fun VaultListScreen(
     var showBatchFolderDialog by remember { mutableStateOf(false) }
     var showBatchStatusDialog by remember { mutableStateOf(false) }
     var showBatchLinkDialog by remember { mutableStateOf(false) }
+    var showPullItemsDialog by remember { mutableStateOf(false) }
     var folderActionTarget by remember { mutableStateOf<String?>(null) }
     var renameTargetFolder by remember { mutableStateOf<String?>(null) }
 
@@ -262,6 +266,21 @@ fun VaultListScreen(
         )
     }
 
+    if (showPullItemsDialog && activeRealFolder != null) {
+        val pullCandidates = remember(allItems, activeRealFolder) {
+            allItems.filter { !VaultFolderPath.isDirectMatch(it.folderName, activeRealFolder) }
+        }
+        PullItemsToFolderDialog(
+            targetFolderPath = activeRealFolder,
+            candidates = pullCandidates,
+            onDismiss = { showPullItemsDialog = false },
+            onConfirmMove = { pickedIds ->
+                showPullItemsDialog = false
+                onMoveItemsToFolder(pickedIds, activeRealFolder)
+            }
+        )
+    }
+
     renameTargetFolder?.let { targetPath ->
         QuickRenameFolderDialog(
             folderPath = targetPath,
@@ -357,10 +376,23 @@ fun VaultListScreen(
     }
 
     if (showBatchLinkDialog && activeSelection.isNotEmpty()) {
+        val batchMatchHints = remember(allItems, activeSelection) {
+            allItems
+                .filter { activeSelection.contains(it.id) }
+                .flatMap { item ->
+                    listOf(
+                        item.title,
+                        item.subtitle,
+                        item.folderName
+                    )
+                }
+                .filter { it.isNotBlank() }
+        }
         PickParentAccountDialog(
             title = "Link ${activeSelection.size} ${if (activeSelection.size == 1) "Item" else "Items"} to Account",
             parentCandidates = parentCandidatesForLink,
             currentParentId = null,
+            matchHints = batchMatchHints,
             onDismiss = { showBatchLinkDialog = false },
             onSelectParent = { parentId, syncFolder ->
                 val idsSnapshot = activeSelection.toSet()
@@ -632,6 +664,14 @@ fun VaultListScreen(
                         onDismissRequest = { showFolderHeaderMenu = false }
                     ) {
                         DropdownMenuItem(
+                            text = { Text("Add Existing Items") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.PlaylistAdd, contentDescription = null) },
+                            onClick = {
+                                showFolderHeaderMenu = false
+                                showPullItemsDialog = true
+                            }
+                        )
+                        DropdownMenuItem(
                             text = { Text("New Subfolder Here") },
                             leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, contentDescription = null) },
                             onClick = {
@@ -747,8 +787,18 @@ fun VaultListScreen(
                     }
                 }
             } else if (activeRealFolder != null && !inSelectionMode) {
-                // Breadcrumb quick chip bar inside a folder
+                // Quick actions chip bar inside a folder
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        AssistChip(
+                            onClick = { showPullItemsDialog = true },
+                            leadingIcon = {
+                                Icon(Icons.AutoMirrored.Outlined.PlaylistAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text("Add Existing") },
+                            modifier = Modifier.testTag("vault_add_existing_to_folder_button")
+                        )
+                    }
                     item {
                         AssistChip(
                             onClick = { showQuickCreateFolderDialog = true },
@@ -757,16 +807,6 @@ fun VaultListScreen(
                             },
                             label = { Text("New Subfolder") },
                             modifier = Modifier.testTag("vault_new_subfolder_button")
-                        )
-                    }
-                    item {
-                        AssistChip(
-                            onClick = { selectionModeActive = true },
-                            leadingIcon = {
-                                Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            label = { Text("Move Items") },
-                            modifier = Modifier.testTag("vault_folder_move_items_chip")
                         )
                     }
                 }
@@ -914,11 +954,12 @@ fun VaultListScreen(
                 Text(
                     text = when {
                         hasFilters -> "Try clearing your search or filters."
-                        activeRealFolder != null -> "Tap + below to add a new account here, or go back and long-press existing items to move them into \"${VaultFolderPath.displayName(activeRealFolder)}\"."
+                        activeRealFolder != null -> "Add existing passwords, 2FA codes, or recovery codes here from anywhere in your vault, or tap + below to create a new one."
                         else -> "Tap the + button below to store logins, 2FA secrets, recovery codes, cookies, notes, and more."
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
                 )
                 if (hasFilters) {
                     Spacer(Modifier.height(10.dp))
@@ -927,6 +968,16 @@ fun VaultListScreen(
                         modifier = Modifier.testTag("vault_clear_filters_button")
                     ) {
                         Text("Clear filters")
+                    }
+                } else if (activeRealFolder != null) {
+                    Spacer(Modifier.height(14.dp))
+                    FilledTonalButton(
+                        onClick = { showPullItemsDialog = true },
+                        modifier = Modifier.testTag("vault_empty_add_existing_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.PlaylistAdd, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Add Existing Items")
                     }
                 }
             }

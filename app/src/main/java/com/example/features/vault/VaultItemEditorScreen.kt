@@ -1059,10 +1059,24 @@ fun VaultItemEditorScreen(
                 allParentCandidates.filter { it.id != existingItemId }
             }
             if (showPickParentDialog) {
+                val editorMatchHints = remember(category, f1, f2, f3, f4, folderName, existingPasskeyPayload) {
+                    buildList {
+                        add(f1)
+                        when (category) {
+                            VaultCategory.AUTHENTICATOR, VaultCategory.COOKIE -> add(f2)
+                            VaultCategory.SOFTWARE_LICENSE -> add(f4)
+                            VaultCategory.PERSONAL_INFO -> add(f3)
+                            VaultCategory.PASSKEY -> add(existingPasskeyPayload?.userName.orEmpty())
+                            else -> Unit
+                        }
+                        if (folderName.isNotBlank()) add(folderName)
+                    }.filter { it.isNotBlank() }
+                }
                 PickParentAccountDialog(
                     title = "Link to Parent Account",
                     parentCandidates = parentPickerCandidates,
                     currentParentId = linkedParentId,
+                    matchHints = editorMatchHints,
                     onDismiss = { showPickParentDialog = false },
                     onSelectParent = { pickedId, syncFolder ->
                         showPickParentDialog = false

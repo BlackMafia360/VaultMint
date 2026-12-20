@@ -326,4 +326,95 @@ class VaultOrganizationTest {
         )
         assertEquals("alice@proton.me", suggested)
     }
+
+    @Test
+    fun `scoreItemMatchForFolder ranks matching GitHub and email items above unrelated accounts`() {
+        val target = "Github/ariyankhan2837@yahoo.com"
+        val ghPasswordUnfiled = com.example.data.models.VaultItemSummary(
+            id = "pw-gh", category = VaultCategory.PASSWORD, title = "Github",
+            subtitle = "ariyankhan2837@yahoo.com", isFavorite = false, createdAt = 1L, updatedAt = 1L,
+            folderName = ""
+        )
+        val ghTotpInParent = com.example.data.models.VaultItemSummary(
+            id = "2fa-gh", category = VaultCategory.AUTHENTICATOR, title = "Github",
+            subtitle = "ariyankhan2837@yahoo.com", isFavorite = false, createdAt = 1L, updatedAt = 1L,
+            folderName = "Github"
+        )
+        val ghRecoveryInParent = com.example.data.models.VaultItemSummary(
+            id = "rec-gh", category = VaultCategory.RECOVERY_CODES, title = "Github",
+            subtitle = "16 unused of 16", isFavorite = false, createdAt = 1L, updatedAt = 1L,
+            folderName = "Github"
+        )
+        val unrelatedYahoo = com.example.data.models.VaultItemSummary(
+            id = "pw-yahoo", category = VaultCategory.PASSWORD, title = "yahoo",
+            subtitle = "justworkingpurpose01@yahoo.com", isFavorite = false, createdAt = 1L, updatedAt = 1L,
+            folderName = ""
+        )
+        val unrelatedAtomic = com.example.data.models.VaultItemSummary(
+            id = "pw-atomic", category = VaultCategory.PASSWORD, title = "atomic mail",
+            subtitle = "ariyankhan577@atomicmail.io", isFavorite = false, createdAt = 1L, updatedAt = 1L,
+            folderName = ""
+        )
+        val unrelatedChatGpt = com.example.data.models.VaultItemSummary(
+            id = "2fa-gpt", category = VaultCategory.AUTHENTICATOR, title = "Chatgpt",
+            subtitle = "other@gmail.com", isFavorite = false, createdAt = 1L, updatedAt = 1L,
+            folderName = "Chatgpt"
+        )
+
+        val candidates = listOf(unrelatedAtomic, unrelatedChatGpt, unrelatedYahoo, ghRecoveryInParent, ghTotpInParent, ghPasswordUnfiled)
+        val ranked = candidates
+            .map { it to com.example.features.vault.VaultFolderPath.scoreItemMatchForFolder(it, target) }
+            .sortedByDescending { it.second }
+
+        assertEquals(listOf("2fa-gh", "pw-gh", "rec-gh"), ranked.take(3).map { it.first.id })
+        assertTrue(ranked.take(3).all { it.second > 0 })
+        assertEquals(0, com.example.features.vault.VaultFolderPath.scoreItemMatchForFolder(unrelatedYahoo, target))
+        assertEquals(0, com.example.features.vault.VaultFolderPath.scoreItemMatchForFolder(unrelatedAtomic, target))
+        assertEquals(0, com.example.features.vault.VaultFolderPath.scoreItemMatchForFolder(unrelatedChatGpt, target))
+    }
+
+    @Test
+    fun `scoreParentMatch ranks matching parent account above unrelated mail providers`() {
+        val hints = listOf("Github", "ariyankhan2837@yahoo.com", "Github")
+        val atomic = com.example.data.models.VaultItemSummary(
+            id = "atomic", category = VaultCategory.PASSWORD, title = "atomic mail",
+            subtitle = "ariyankhan577@atomicmail.io", isFavorite = false, createdAt = 1L, updatedAt = 1L
+        )
+        val tuta = com.example.data.models.VaultItemSummary(
+            id = "tuta", category = VaultCategory.PASSWORD, title = "tuta mail",
+            subtitle = "user@tuta.com", isFavorite = false, createdAt = 1L, updatedAt = 1L
+        )
+        val proton = com.example.data.models.VaultItemSummary(
+            id = "proton", category = VaultCategory.PASSWORD, title = "proton mail",
+            subtitle = "user@proton.me", isFavorite = false, createdAt = 1L, updatedAt = 1L
+        )
+        val yahoo = com.example.data.models.VaultItemSummary(
+            id = "yahoo", category = VaultCategory.PASSWORD, title = "yahoo",
+            subtitle = "other@yahoo.com", isFavorite = false, createdAt = 1L, updatedAt = 1L
+        )
+        val ghOther = com.example.data.models.VaultItemSummary(
+            id = "gh-other", category = VaultCategory.PASSWORD, title = "Github",
+            subtitle = "second@gmail.com", isFavorite = false, createdAt = 1L, updatedAt = 1L,
+            folderName = "Github"
+        )
+        val ghExact = com.example.data.models.VaultItemSummary(
+            id = "gh-exact", category = VaultCategory.PASSWORD, title = "Github",
+            subtitle = "ariyankhan2837@yahoo.com", isFavorite = false, createdAt = 1L, updatedAt = 1L,
+            folderName = "Github/ariyankhan2837@yahoo.com"
+        )
+
+        val ranked = listOf(atomic, tuta, proton, yahoo, ghOther, ghExact)
+            .map { it to com.example.features.vault.VaultFolderPath.scoreParentMatch(it, hints) }
+            .sortedByDescending { it.second }
+
+        assertEquals("gh-exact", ranked[0].first.id)
+        assertEquals("gh-other", ranked[1].first.id)
+        assertTrue(ranked[0].second > ranked[1].second)
+        assertTrue(ranked[1].second > 0)
+        assertEquals(0, com.example.features.vault.VaultFolderPath.scoreParentMatch(atomic, hints))
+        assertEquals(0, com.example.features.vault.VaultFolderPath.scoreParentMatch(tuta, hints))
+        assertEquals(0, com.example.features.vault.VaultFolderPath.scoreParentMatch(proton, hints))
+        assertEquals(0, com.example.features.vault.VaultFolderPath.scoreParentMatch(yahoo, hints))
+    }
 }
+

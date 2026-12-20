@@ -425,10 +425,41 @@ fun VaultItemDetailScreen(
                 allItems.filter { it.id != loaded.id && it.category == VaultCategory.PASSWORD }
                     .ifEmpty { allItems.filter { it.id != loaded.id } }
             }
+            val matchHints = remember(loaded) {
+                buildList {
+                    add(loaded.title)
+                    add(loaded.subtitle)
+                    if (loaded.folderName.isNotBlank()) add(loaded.folderName)
+                    when (val p = loaded.payload) {
+                        is VaultSecretPayload.AuthenticatorAccount -> {
+                            add(p.issuer)
+                            add(p.accountName)
+                            if (p.folderName.isNotBlank()) add(p.folderName)
+                        }
+                        is VaultSecretPayload.RecoveryCodes -> add(p.serviceName)
+                        is VaultSecretPayload.CookieSession -> {
+                            add(p.serviceName)
+                            add(p.accountLabel)
+                        }
+                        is VaultSecretPayload.PasskeyCredential -> {
+                            add(p.relyingPartyName)
+                            add(p.userName)
+                        }
+                        is VaultSecretPayload.ApiKeyToken -> add(p.serviceName)
+                        is VaultSecretPayload.SoftwareLicense -> {
+                            add(p.productName)
+                            add(p.registeredEmail)
+                        }
+                        is VaultSecretPayload.PersonalInfo -> add(p.email)
+                        else -> Unit
+                    }
+                }.filter { it.isNotBlank() }
+            }
             PickParentAccountDialog(
                 title = "Link \"${loaded.title}\" to Account",
                 parentCandidates = parentCandidates,
                 currentParentId = loaded.linkedParentId,
+                matchHints = matchHints,
                 onDismiss = { showPickParentDialog = false },
                 onSelectParent = { parentId, syncFolder ->
                     showPickParentDialog = false

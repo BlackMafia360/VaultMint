@@ -14,15 +14,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AlternateEmail
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
@@ -36,6 +39,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -856,19 +860,33 @@ fun PickParentAccountDialog(
     title: String,
     parentCandidates: List<VaultItemSummary>,
     currentParentId: String?,
+    matchHints: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onSelectParent: (parentId: String?, syncFolder: Boolean) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
     var syncFolder by remember { mutableStateOf(true) }
 
-    val filtered = remember(parentCandidates, query) {
+    val scoredCandidates = remember(parentCandidates, matchHints) {
+        parentCandidates
+            .map { candidate ->
+                candidate to VaultFolderPath.scoreParentMatch(candidate, matchHints)
+            }
+            .sortedWith(
+                compareByDescending<Pair<VaultItemSummary, Int>> { if (it.first.id == currentParentId) 1 else 0 }
+                    .thenByDescending { it.second }
+                    .thenBy { it.first.title.lowercase() }
+                    .thenBy { it.first.subtitle.lowercase() }
+            )
+    }
+
+    val filtered = remember(scoredCandidates, query) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) parentCandidates
-        else parentCandidates.filter {
-            it.title.lowercase().contains(q) ||
-                it.subtitle.lowercase().contains(q) ||
-                it.folderName.lowercase().contains(q)
+        if (q.isEmpty()) scoredCandidates
+        else scoredCandidates.filter { (item, _) ->
+            item.title.lowercase().contains(q) ||
+                item.subtitle.lowercase().contains(q) ||
+                item.folderName.lowercase().contains(q)
         }
     }
 
@@ -883,71 +901,120 @@ fun PickParentAccountDialog(
                     onValueChange = { query = it },
                     placeholder = { Text("Search account (e.g., GitHub)") },
                     leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(
+                                onClick = { query = "" },
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Icon(Icons.Outlined.Clear, contentDescription = "Clear search", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 260.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (!currentParentId.isNullOrBlank()) {
-                        item {
+                        .testTag("pick_parent_search_input")
+                )
+                if (filtered.isEmpty()) {
+                    Text(
+                        text = "No matching accounts found.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (!currentParentId.isNullOrBlank()) {
+                            item {
+                                Surface(
+                                    shape = MaterialTheme.shapes.small,
+                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .clickable { onSelectParent(null, false) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.LinkOff, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                        Text("Unlink from current account", color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                        }
+                        items(filtered, key = { it.first.id }) { (parent, score) ->
+                            val isCurrent = parent.id == currentParentId
+                            val isMatch = score > 0
                             Surface(
                                 shape = MaterialTheme.shapes.small,
-                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                                color = when {
+                                    isCurrent -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                    isMatch -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+                                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                },
+                                border = if (isMatch && !isCurrent) {
+                                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+                                } else {
+                                    null
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onSelectParent(null, false) }
+                                    .heightIn(min = 48.dp)
+                                    .clickable { onSelectParent(parent.id, syncFolder) }
                             ) {
                                 Row(
                                     modifier = Modifier.padding(12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Icon(Icons.Outlined.LinkOff, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
-                                    Text("Unlink from current account", color = MaterialTheme.colorScheme.error)
-                                }
-                            }
-                        }
-                    }
-                    items(filtered, key = { it.id }) { parent ->
-                        val isCurrent = parent.id == currentParentId
-                        Surface(
-                            shape = MaterialTheme.shapes.small,
-                            color = if (isCurrent) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSelectParent(parent.id, syncFolder) }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(
-                                    if (isCurrent) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
-                                    contentDescription = null,
-                                    tint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(parent.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(
-                                        buildString {
-                                            append(parent.subtitle.ifBlank { parent.category.shortLabel })
-                                            if (parent.folderName.isNotBlank()) append(" • ${parent.folderName}")
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                    Icon(
+                                        if (isCurrent) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                                        contentDescription = null,
+                                        tint = if (isCurrent || isMatch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
                                     )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = parent.title,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (isMatch) {
+                                                CompactMetaBadge(
+                                                    label = "Match",
+                                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            buildString {
+                                                append(parent.subtitle.ifBlank { parent.category.shortLabel })
+                                                if (parent.folderName.isNotBlank()) {
+                                                    append(" • ${VaultFolderPath.displayBreadcrumb(parent.folderName)}")
+                                                }
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -969,3 +1036,268 @@ fun PickParentAccountDialog(
         }
     )
 }
+
+private enum class PullItemsFilter {
+    ALL,
+    MATCHES,
+    UNFILED
+}
+
+@Composable
+fun PullItemsToFolderDialog(
+    targetFolderPath: String,
+    candidates: List<VaultItemSummary>,
+    onDismiss: () -> Unit,
+    onConfirmMove: (Set<String>) -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    var filterMode by remember { mutableStateOf(PullItemsFilter.ALL) }
+    var selected by remember(targetFolderPath) { mutableStateOf<Set<String>>(emptySet()) }
+
+    val scored = remember(candidates, targetFolderPath) {
+        candidates
+            .map { item -> item to VaultFolderPath.scoreItemMatchForFolder(item, targetFolderPath) }
+            .sortedWith(
+                compareByDescending<Pair<VaultItemSummary, Int>> { it.second }
+                    .thenBy { if (it.first.folderName.isBlank()) 0 else 1 }
+                    .thenBy { it.first.title.lowercase() }
+                    .thenBy { it.first.subtitle.lowercase() }
+            )
+    }
+
+    val matchCount = remember(scored) { scored.count { it.second > 0 } }
+    val unfiledCount = remember(scored) { scored.count { it.first.folderName.isBlank() } }
+
+    val filtered = remember(scored, query, filterMode) {
+        val q = query.trim().lowercase()
+        scored.filter { (item, score) ->
+            val passesFilter = when (filterMode) {
+                PullItemsFilter.ALL -> true
+                PullItemsFilter.MATCHES -> score > 0
+                PullItemsFilter.UNFILED -> item.folderName.isBlank()
+            }
+            val passesQuery = q.isEmpty() ||
+                item.title.lowercase().contains(q) ||
+                item.subtitle.lowercase().contains(q) ||
+                item.category.displayName.lowercase().contains(q) ||
+                item.category.shortBadgeLabel().lowercase().contains(q) ||
+                item.folderName.lowercase().contains(q)
+            passesFilter && passesQuery
+        }
+    }
+
+    val folderLeafName = remember(targetFolderPath) { VaultFolderPath.displayName(targetFolderPath) }
+    val breadcrumb = remember(targetFolderPath) { VaultFolderPath.displayBreadcrumb(targetFolderPath) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.AutoMirrored.Outlined.PlaylistAdd, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Add Existing to $folderLeafName",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Move into: $breadcrumb",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search name, email, folder...") },
+                    leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(
+                                onClick = { query = "" },
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Icon(Icons.Outlined.Clear, contentDescription = "Clear search", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pull_items_search_input")
+                )
+
+                if (matchCount > 0 || unfiledCount > 0) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            FilterChip(
+                                selected = filterMode == PullItemsFilter.ALL,
+                                onClick = { filterMode = PullItemsFilter.ALL },
+                                label = { Text("All (${scored.size})") },
+                                modifier = Modifier.testTag("pull_items_filter_all")
+                            )
+                        }
+                        if (matchCount > 0) {
+                            item {
+                                FilterChip(
+                                    selected = filterMode == PullItemsFilter.MATCHES,
+                                    onClick = { filterMode = PullItemsFilter.MATCHES },
+                                    label = { Text("Matches ($matchCount)") },
+                                    modifier = Modifier.testTag("pull_items_filter_matches")
+                                )
+                            }
+                        }
+                        if (unfiledCount > 0) {
+                            item {
+                                FilterChip(
+                                    selected = filterMode == PullItemsFilter.UNFILED,
+                                    onClick = { filterMode = PullItemsFilter.UNFILED },
+                                    label = { Text("Unfiled ($unfiledCount)") },
+                                    modifier = Modifier.testTag("pull_items_filter_unfiled")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (filtered.isEmpty()) {
+                    Text(
+                        text = if (candidates.isEmpty()) {
+                            "Every item in your vault is already inside \"$folderLeafName\"."
+                        } else {
+                            "No matching items found. Try clearing search or switching filter."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 10.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 280.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(filtered, key = { it.first.id }) { (item, score) ->
+                            val checked = selected.contains(item.id)
+                            val isMatch = score > 0
+                            val status = AccountStatus.fromKey(item.accountStatus)
+                            val locationLabel = if (item.folderName.isBlank()) {
+                                "Unfiled"
+                            } else {
+                                VaultFolderPath.displayBreadcrumb(item.folderName)
+                            }
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = when {
+                                    checked -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.50f)
+                                    isMatch -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
+                                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                },
+                                border = if (isMatch && !checked) {
+                                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+                                } else {
+                                    null
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable {
+                                        selected = if (checked) selected - item.id else selected + item.id
+                                    }
+                                    .testTag("pull_item_row_${item.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 4.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = {
+                                            selected = if (checked) selected - item.id else selected + item.id
+                                        }
+                                    )
+                                    Icon(
+                                        imageVector = item.category.icon(),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Text(
+                                                text = item.title,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (isMatch) {
+                                                CompactMetaBadge(
+                                                    label = "Match",
+                                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                                )
+                                            } else if (status != AccountStatus.NONE) {
+                                                AccountStatusPill(status = status)
+                                            }
+                                        }
+                                        Text(
+                                            text = buildString {
+                                                append(item.category.shortBadgeLabel())
+                                                if (item.subtitle.isNotBlank()) {
+                                                    append(" • ${item.subtitle}")
+                                                }
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        CompactMetaBadge(
+                                            label = locationLabel,
+                                            containerColor = if (item.folderName.isBlank()) {
+                                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+                                            } else {
+                                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+                                            },
+                                            contentColor = if (item.folderName.isBlank()) {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            } else {
+                                                MaterialTheme.colorScheme.onSecondaryContainer
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirmMove(selected) },
+                enabled = selected.isNotEmpty(),
+                modifier = Modifier.testTag("pull_items_confirm_button")
+            ) {
+                Text(if (selected.isEmpty()) "Move Here" else "Move Here (${selected.size})")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
