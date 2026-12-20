@@ -98,7 +98,8 @@ data class ItemEditorRoute(
     val itemId: String? = null,
     val initialCategoryName: String = VaultCategory.PASSWORD.name,
     val preAuthenticated: Boolean = false,
-    val duplicateFromItemId: String? = null
+    val duplicateFromItemId: String? = null,
+    val initialFolderName: String = ""
 )
 
 @Serializable
@@ -332,7 +333,19 @@ private fun UnlockedVaultShell(
                     FloatingActionButton(
                         onClick = {
                             val defaultCat = viewModel.defaultAddCategory()
-                            navController.navigate(ItemEditorRoute(initialCategoryName = defaultCat.name))
+                            val activeFolder = if (currentDestination?.hasRoute<VaultRoute>() == true) {
+                                viewModel.selectedFolder.value
+                                    ?.takeIf { it != com.example.UNFILED_FOLDER_KEY }
+                                    .orEmpty()
+                            } else {
+                                ""
+                            }
+                            navController.navigate(
+                                ItemEditorRoute(
+                                    initialCategoryName = defaultCat.name,
+                                    initialFolderName = activeFolder
+                                )
+                            )
                         },
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -438,6 +451,7 @@ private fun UnlockedVaultShell(
                         val vaultFolders by viewModel.vaultFolders.collectAsStateWithLifecycle()
                         val folderCounts by viewModel.folderCounts.collectAsStateWithLifecycle()
                         val linkedCategoriesByParentId by viewModel.linkedCategoriesByParentId.collectAsStateWithLifecycle()
+                        val authenticatorAccounts by viewModel.authenticatorAccounts.collectAsStateWithLifecycle()
                         val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
                         val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
                         val selectedFolder by viewModel.selectedFolder.collectAsStateWithLifecycle()
@@ -453,6 +467,7 @@ private fun UnlockedVaultShell(
                             folders = vaultFolders,
                             folderCounts = folderCounts,
                             linkedCategoriesByParentId = linkedCategoriesByParentId,
+                            authenticatorAccounts = authenticatorAccounts,
                             searchQuery = searchQuery,
                             selectedCategory = selectedCategory,
                             selectedFolder = selectedFolder,
@@ -744,6 +759,7 @@ private fun UnlockedVaultShell(
                         VaultItemEditorScreen(
                             existingItemId = args.itemId,
                             duplicateFromItemId = args.duplicateFromItemId,
+                            initialFolderName = args.initialFolderName,
                             initialCategory = initialCategory,
                             preAuthenticated = args.preAuthenticated,
                             requireReauthOnReveal = securityPrefs.requireReauthOnReveal,

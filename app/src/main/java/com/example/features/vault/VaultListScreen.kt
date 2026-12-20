@@ -25,6 +25,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
+import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Checklist
@@ -34,13 +37,12 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.HealthAndSafety
 import androidx.compose.material.icons.outlined.Key
-import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StarOutline
@@ -51,10 +53,13 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -62,7 +67,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -74,16 +81,21 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.CachedAuthenticatorAccount
 import com.example.R
 import com.example.UNFILED_FOLDER_KEY
 import com.example.VaultPasswordHealth
 import com.example.data.models.AccountStatus
 import com.example.data.models.VaultCategory
 import com.example.data.models.VaultItemSummary
+import com.example.features.authenticator.TotpEngine
 import com.example.ui.components.ServiceMonogramBadge
 import com.example.ui.components.icon
+import com.example.ui.theme.MonoSecretStyle
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
@@ -93,6 +105,7 @@ fun VaultListScreen(
     folders: List<String> = emptyList(),
     folderCounts: Map<String, Int> = emptyMap(),
     linkedCategoriesByParentId: Map<String, List<VaultCategory>> = emptyMap(),
+    authenticatorAccounts: List<CachedAuthenticatorAccount> = emptyList(),
     searchQuery: String,
     selectedCategory: VaultCategory?,
     selectedFolder: String? = null,
@@ -132,17 +145,25 @@ fun VaultListScreen(
     var showHealthDialog by remember { mutableStateOf(false) }
     var showFiltersPanel by remember { mutableStateOf(false) }
     var showManageFoldersDialog by remember { mutableStateOf(false) }
+    var showQuickCreateFolderDialog by remember { mutableStateOf(false) }
+    var showFolderHeaderMenu by remember { mutableStateOf(false) }
+    var showAllItemsAtRoot by remember { mutableStateOf(false) }
     var selectionModeActive by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var showBatchFolderDialog by remember { mutableStateOf(false) }
     var showBatchStatusDialog by remember { mutableStateOf(false) }
     var showBatchLinkDialog by remember { mutableStateOf(false) }
+    var folderActionTarget by remember { mutableStateOf<String?>(null) }
+    var renameTargetFolder by remember { mutableStateOf<String?>(null) }
 
+    val authById = remember(authenticatorAccounts) {
+        authenticatorAccounts.associateBy { it.id }
+    }
+    val allItemsById = remember(allItems) { allItems.associateBy { it.id } }
     val validIds = remember(items) { items.map { it.id }.toSet() }
     val activeSelection = remember(selectedIds, validIds) { selectedIds.intersect(validIds) }
     val inSelectionMode = selectionModeActive || activeSelection.isNotEmpty()
-    val allItemsById = remember(allItems) { allItems.associateBy { it.id } }
 
     val activeFilterCount = remember(selectedCategory, selectedStatus, favoritesOnly, linkedOnly) {
         var count = 0
@@ -153,20 +174,75 @@ fun VaultListScreen(
         count
     }
 
+    val isSpecialFolderUnfiled = selectedFolder == UNFILED_FOLDER_KEY
+    val activeRealFolder = remember(selectedFolder) {
+        selectedFolder?.takeIf { it != UNFILED_FOLDER_KEY }?.let(VaultFolderPath::normalize)?.takeIf { it.isNotEmpty() }
+    }
+    val parentFolderOfCurrent = remember(activeRealFolder) {
+        activeRealFolder?.let(VaultFolderPath::parentOf)
+    }
+
+    val isSearchingOrFiltering = searchQuery.isNotBlank() || activeFilterCount > 0
+    val isFolderBrowseMode = !isSearchingOrFiltering && !isSpecialFolderUnfiled && !(activeRealFolder == null && showAllItemsAtRoot)
+
+    val immediateSubfolders = remember(activeRealFolder, folders, allItems, isFolderBrowseMode) {
+        if (isFolderBrowseMode) {
+            VaultFolderPath.immediateChildrenOf(activeRealFolder, folders, allItems)
+        } else {
+            emptyList()
+        }
+    }
+
+    val directItemsHere = remember(items, activeRealFolder, isFolderBrowseMode, isSpecialFolderUnfiled, allItems) {
+        when {
+            !isFolderBrowseMode -> items
+            isSpecialFolderUnfiled -> items
+            activeRealFolder == null -> allItems.filter { it.folderName.isBlank() }
+            else -> items.filter { VaultFolderPath.isDirectMatch(it.folderName, activeRealFolder) }
+        }
+    }
+
+    val hasAnyVisibleFolders = remember(folders, allItems) {
+        folders.isNotEmpty() || allItems.any { it.folderName.isNotBlank() }
+    }
+    val unfiledCount = remember(allItems) {
+        allItems.count { it.folderName.isBlank() }
+    }
+
+    // Single lightweight shared ticker ONLY while visible items actually contain 2FA codes
+    val hasVisibleTotp = remember(directItemsHere) {
+        directItemsHere.any { it.category == VaultCategory.AUTHENTICATOR }
+    }
+    var nowSeconds by remember { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
+    LaunchedEffect(hasVisibleTotp) {
+        while (hasVisibleTotp) {
+            nowSeconds = System.currentTimeMillis() / 1000L
+            delay(1000L)
+        }
+    }
+
     val parentCandidatesForLink = remember(allItems, activeSelection) {
         allItems.filter { it.category == VaultCategory.PASSWORD && !activeSelection.contains(it.id) }
             .ifEmpty { allItems.filter { !activeSelection.contains(it.id) } }
     }
 
-    BackHandler(enabled = inSelectionMode) {
-        selectionModeActive = false
-        selectedIds = emptySet()
+    // Back button exits selection mode first, otherwise steps cleanly up the folder tree
+    BackHandler(enabled = inSelectionMode || selectedFolder != null) {
+        when {
+            inSelectionMode -> {
+                selectionModeActive = false
+                selectedIds = emptySet()
+            }
+            isSpecialFolderUnfiled -> onSelectFolder(null)
+            activeRealFolder != null -> onSelectFolder(parentFolderOfCurrent)
+        }
     }
 
     if (showManageFoldersDialog) {
         ManageFoldersDialog(
             folders = folders,
             folderCounts = folderCounts,
+            initialParentFolder = activeRealFolder,
             onDismiss = { showManageFoldersDialog = false },
             onCreateFolder = onCreateFolder,
             onRenameFolder = onRenameFolder,
@@ -174,10 +250,87 @@ fun VaultListScreen(
         )
     }
 
+    if (showQuickCreateFolderDialog) {
+        QuickCreateFolderDialog(
+            parentFolder = activeRealFolder,
+            onDismiss = { showQuickCreateFolderDialog = false },
+            onCreate = { name ->
+                val fullPath = VaultFolderPath.join(activeRealFolder, name)
+                onCreateFolder(fullPath)
+                showQuickCreateFolderDialog = false
+            }
+        )
+    }
+
+    renameTargetFolder?.let { targetPath ->
+        QuickRenameFolderDialog(
+            folderPath = targetPath,
+            onDismiss = { renameTargetFolder = null },
+            onRename = { newLeafName ->
+                val parent = VaultFolderPath.parentOf(targetPath)
+                val updated = VaultFolderPath.join(parent, newLeafName)
+                onRenameFolder(targetPath, updated)
+                renameTargetFolder = null
+            }
+        )
+    }
+
+    folderActionTarget?.let { targetPath ->
+        val label = VaultFolderPath.displayName(targetPath)
+        val count = VaultFolderPath.countItemsRecursive(targetPath, allItems)
+        AlertDialog(
+            onDismissRequest = { folderActionTarget = null },
+            icon = { Icon(Icons.Outlined.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text(label) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        VaultFolderPath.displayBreadcrumb(targetPath),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        "$count ${if (count == 1) "item" else "items"} inside. Removing a folder never deletes your saved items.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        folderActionTarget = null
+                        renameTargetFolder = targetPath
+                    }
+                ) { Text("Rename") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            folderActionTarget = null
+                            onDeleteFolder(targetPath)
+                        }
+                    ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                    TextButton(onClick = { folderActionTarget = null }) { Text("Close") }
+                }
+            }
+        )
+    }
+
     if (showBatchFolderDialog && activeSelection.isNotEmpty()) {
+        val selectedSummaries = remember(allItems, activeSelection) {
+            allItems.filter { activeSelection.contains(it.id) }
+        }
+        val suggestedEmail = remember(selectedSummaries) {
+            VaultFolderPath.suggestSubfolderName(selectedSummaries)
+        }
         MoveToFolderDialog(
-            title = "Move ${activeSelection.size} ${if (activeSelection.size == 1) "Item" else "Items"} to Folder",
+            title = "Move ${activeSelection.size} ${if (activeSelection.size == 1) "Item" else "Items"}",
             existingFolders = folders,
+            initialBrowseFolder = activeRealFolder,
+            suggestedSubfolderName = suggestedEmail,
+            allItems = allItems,
             onDismiss = { showBatchFolderDialog = false },
             onSelectFolder = { targetFolder ->
                 val idsSnapshot = activeSelection.toSet()
@@ -294,7 +447,8 @@ fun VaultListScreen(
                         }
                         TextButton(
                             onClick = {
-                                val visibleIds = items.map { it.id }.toSet()
+                                val visibleIds = directItemsHere.map { it.id }.toSet()
+                                    .ifEmpty { items.map { it.id }.toSet() }
                                 selectedIds = if (visibleIds.isNotEmpty() && activeSelection.containsAll(visibleIds)) {
                                     emptySet()
                                 } else {
@@ -303,7 +457,8 @@ fun VaultListScreen(
                             },
                             modifier = Modifier.testTag("vault_select_all_button")
                         ) {
-                            val allSelected = items.isNotEmpty() && activeSelection.containsAll(items.map { it.id })
+                            val selectableIds = directItemsHere.map { it.id }.ifEmpty { items.map { it.id } }
+                            val allSelected = selectableIds.isNotEmpty() && activeSelection.containsAll(selectableIds)
                             Text(if (allSelected) "None" else "All")
                         }
                     }
@@ -317,9 +472,20 @@ fun VaultListScreen(
                                 enabled = activeSelection.isNotEmpty(),
                                 modifier = Modifier.testTag("vault_move_selected_folder_button")
                             ) {
-                                Icon(Icons.Outlined.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Folder")
+                                Text("Move")
+                            }
+                        }
+                        item {
+                            TextButton(
+                                onClick = { showBatchStatusDialog = true },
+                                enabled = activeSelection.isNotEmpty(),
+                                modifier = Modifier.testTag("vault_status_selected_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Outlined.Label, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Status")
                             }
                         }
                         item {
@@ -331,17 +497,6 @@ fun VaultListScreen(
                                 Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Link")
-                            }
-                        }
-                        item {
-                            TextButton(
-                                onClick = { showBatchStatusDialog = true },
-                                enabled = activeSelection.isNotEmpty(),
-                                modifier = Modifier.testTag("vault_status_selected_button")
-                            ) {
-                                Icon(Icons.Outlined.Label, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Status")
                             }
                         }
                         item {
@@ -358,37 +513,55 @@ fun VaultListScreen(
                     }
                 }
             }
-        }
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = if (inSelectionMode) 4.dp else 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        } else {
+            // Clean Header Row (Title / Breadcrumb + Action Icons) — keeps Search Bar 100% full width!
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = if (selectedFolder != null) 4.dp else 16.dp, end = 6.dp, top = 8.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = onSearchChange,
-                    placeholder = { Text("Search name, email, folder...") },
-                    leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = "Search") },
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { onSearchChange("") }) {
-                                Icon(Icons.Outlined.Clear, contentDescription = "Clear search")
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("vault_search_input")
-                )
+                if (selectedFolder != null) {
+                    IconButton(
+                        onClick = {
+                            if (isSpecialFolderUnfiled) onSelectFolder(null)
+                            else onSelectFolder(parentFolderOfCurrent)
+                        },
+                        modifier = Modifier.testTag("vault_folder_back_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back up one folder")
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = when {
+                                isSpecialFolderUnfiled -> "Unfiled Items"
+                                else -> VaultFolderPath.displayName(activeRealFolder.orEmpty())
+                            },
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = when {
+                                isSpecialFolderUnfiled -> "Not assigned to any folder yet"
+                                parentFolderOfCurrent != null -> "Vault › ${VaultFolderPath.displayBreadcrumb(parentFolderOfCurrent)}"
+                                else -> "Vault › Folder"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Vault",
+                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                    }
+                }
+
                 IconButton(
                     onClick = { showFiltersPanel = !showFiltersPanel },
                     modifier = Modifier
@@ -413,7 +586,7 @@ fun VaultListScreen(
                         )
                     }
                 }
-                if (items.isNotEmpty() && !inSelectionMode) {
+                if (directItemsHere.isNotEmpty() || items.isNotEmpty()) {
                     IconButton(
                         onClick = { selectionModeActive = true },
                         modifier = Modifier
@@ -422,7 +595,7 @@ fun VaultListScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Checklist,
-                            contentDescription = "Select multiple items",
+                            contentDescription = "Select multiple items to move",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -447,53 +620,155 @@ fun VaultListScreen(
                         )
                     }
                 }
-            }
-
-            // Clean Folder-First Bar
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item {
-                    FilterChip(
-                        selected = selectedFolder == null,
-                        onClick = { onSelectFolder(null) },
-                        label = { Text("All (${allItems.size})") },
-                        modifier = Modifier.testTag("folder_chip_all")
-                    )
-                }
-                items(folders, key = { "folder_${it.lowercase()}" }) { folder ->
-                    val count = folderCounts[folder.lowercase()] ?: 0
-                    val isSelected = selectedFolder?.equals(folder, ignoreCase = true) == true
-                    FilterChip(
-                        selected = isSelected,
-                        onClick = { onSelectFolder(if (isSelected) null else folder) },
-                        leadingIcon = {
-                            Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        label = { Text("$folder ($count)") },
-                        modifier = Modifier.testTag("folder_chip_${folder.lowercase().replace(" ", "_")}")
-                    )
-                }
-                val unfiledCount = allItems.count { it.folderName.isBlank() }
-                if (folders.isNotEmpty() && unfiledCount > 0) {
-                    item {
-                        FilterChip(
-                            selected = selectedFolder == UNFILED_FOLDER_KEY,
+                if (activeRealFolder != null) {
+                    IconButton(
+                        onClick = { showFolderHeaderMenu = true },
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(Icons.Outlined.MoreVert, contentDescription = "Folder options")
+                    }
+                    DropdownMenu(
+                        expanded = showFolderHeaderMenu,
+                        onDismissRequest = { showFolderHeaderMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("New Subfolder Here") },
+                            leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, contentDescription = null) },
                             onClick = {
-                                onSelectFolder(if (selectedFolder == UNFILED_FOLDER_KEY) null else UNFILED_FOLDER_KEY)
-                            },
-                            label = { Text("Unfiled ($unfiledCount)") },
-                            modifier = Modifier.testTag("folder_chip_unfiled")
+                                showFolderHeaderMenu = false
+                                showQuickCreateFolderDialog = true
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Rename Folder") },
+                            onClick = {
+                                showFolderHeaderMenu = false
+                                renameTargetFolder = activeRealFolder
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Manage All Folders") },
+                            onClick = {
+                                showFolderHeaderMenu = false
+                                showManageFoldersDialog = true
+                            }
                         )
                     }
                 }
-                item {
-                    AssistChip(
-                        onClick = { showManageFoldersDialog = true },
-                        leadingIcon = {
-                            Icon(Icons.Outlined.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Full-width single-line Search Bar (never wraps!)
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = onSearchChange,
+                placeholder = {
+                    Text(
+                        text = when {
+                            activeRealFolder != null -> "Search in ${VaultFolderPath.displayName(activeRealFolder)}..."
+                            else -> "Search accounts, emails, folders..."
                         },
-                        label = { Text(if (folders.isEmpty()) "New Folder" else "Folders") },
-                        modifier = Modifier.testTag("vault_manage_folders_button")
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                },
+                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = "Search") },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { onSearchChange("") }) {
+                            Icon(Icons.Outlined.Clear, contentDescription = "Clear search")
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("vault_search_input")
+            )
+
+            // Clean Navigation / Quick Actions Row
+            if (activeRealFolder == null && !isSearchingOrFiltering) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (hasAnyVisibleFolders) {
+                        item {
+                            FilterChip(
+                                selected = selectedFolder == null && !showAllItemsAtRoot,
+                                onClick = {
+                                    onSelectFolder(null)
+                                    showAllItemsAtRoot = false
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                label = { Text("Folders") },
+                                modifier = Modifier.testTag("folder_chip_browse")
+                            )
+                        }
+                    }
+                    item {
+                        FilterChip(
+                            selected = selectedFolder == null && (!hasAnyVisibleFolders || showAllItemsAtRoot),
+                            onClick = {
+                                onSelectFolder(null)
+                                showAllItemsAtRoot = true
+                            },
+                            label = { Text("All (${allItems.size})") },
+                            modifier = Modifier.testTag("folder_chip_all")
+                        )
+                    }
+                    if (hasAnyVisibleFolders && unfiledCount > 0) {
+                        item {
+                            FilterChip(
+                                selected = isSpecialFolderUnfiled,
+                                onClick = {
+                                    onSelectFolder(if (isSpecialFolderUnfiled) null else UNFILED_FOLDER_KEY)
+                                },
+                                label = { Text("Unfiled ($unfiledCount)") },
+                                modifier = Modifier.testTag("folder_chip_unfiled")
+                            )
+                        }
+                    }
+                    item {
+                        AssistChip(
+                            onClick = { showQuickCreateFolderDialog = true },
+                            leadingIcon = {
+                                Icon(Icons.Outlined.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text("New Folder") },
+                            modifier = Modifier.testTag("vault_manage_folders_button")
+                        )
+                    }
+                }
+            } else if (activeRealFolder != null && !inSelectionMode) {
+                // Breadcrumb quick chip bar inside a folder
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        AssistChip(
+                            onClick = { showQuickCreateFolderDialog = true },
+                            leadingIcon = {
+                                Icon(Icons.Outlined.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text("New Subfolder") },
+                            modifier = Modifier.testTag("vault_new_subfolder_button")
+                        )
+                    }
+                    item {
+                        AssistChip(
+                            onClick = { selectionModeActive = true },
+                            leadingIcon = {
+                                Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text("Move Items") },
+                            modifier = Modifier.testTag("vault_folder_move_items_chip")
+                        )
+                    }
                 }
             }
 
@@ -585,7 +860,7 @@ fun VaultListScreen(
             }
 
             val issueCount = passwordHealth.reusedItems.size + passwordHealth.weakItems.size
-            if (passwordHealth.totalPasswords > 0 && issueCount > 0 && !inSelectionMode) {
+            if (activeRealFolder == null && passwordHealth.totalPasswords > 0 && issueCount > 0 && !inSelectionMode && !isSearchingOrFiltering) {
                 AssistChip(
                     onClick = { showHealthDialog = true },
                     leadingIcon = {
@@ -608,7 +883,8 @@ fun VaultListScreen(
             }
         }
 
-        if (items.isEmpty()) {
+        val showEmptyState = immediateSubfolders.isEmpty() && directItemsHere.isEmpty()
+        if (showEmptyState) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -625,18 +901,21 @@ fun VaultListScreen(
                     contentScale = ContentScale.Crop
                 )
                 Spacer(Modifier.height(16.dp))
-                val hasFilters = searchQuery.isNotBlank() || selectedCategory != null ||
-                    selectedFolder != null || selectedStatus != null || favoritesOnly || linkedOnly
+                val hasFilters = searchQuery.isNotBlank() || activeFilterCount > 0
                 Text(
-                    text = if (hasFilters) "No matching vault items" else "Your encrypted vault is empty",
+                    text = when {
+                        hasFilters -> "No matching vault items"
+                        activeRealFolder != null -> "This folder is empty"
+                        else -> "Your encrypted vault is empty"
+                    },
                     style = MaterialTheme.typography.titleMedium
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = if (hasFilters) {
-                        "Try clearing your search, folder, or status filters."
-                    } else {
-                        "Tap the + button below to store logins, 2FA secrets, recovery codes, cookies, notes, and more."
+                    text = when {
+                        hasFilters -> "Try clearing your search or filters."
+                        activeRealFolder != null -> "Tap + below to add a new account here, or go back and long-press existing items to move them into \"${VaultFolderPath.displayName(activeRealFolder)}\"."
+                        else -> "Tap the + button below to store logins, 2FA secrets, recovery codes, cookies, notes, and more."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -654,219 +933,334 @@ fun VaultListScreen(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 92.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(items, key = { it.id }) { item ->
-                    val isSelected = activeSelection.contains(item.id)
-                    val linkedCats = linkedCategoriesByParentId[item.id].orEmpty()
-                    val parentTitle = item.linkedParentId?.let { allItemsById[it]?.title }
-                    val status = AccountStatus.fromKey(item.accountStatus)
+                // Subfolders / Top-level Folders Section
+                if (immediateSubfolders.isNotEmpty()) {
+                    item(key = "section_folders_header") {
+                        Text(
+                            text = if (activeRealFolder == null) {
+                                "Folders (${immediateSubfolders.size})"
+                            } else {
+                                "Accounts in ${VaultFolderPath.displayName(activeRealFolder)} (${immediateSubfolders.size})"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
+                        )
+                    }
+                    items(immediateSubfolders, key = { "folder_card_${it.lowercase()}" }) { folderPath ->
+                        val count = folderCounts[folderPath.lowercase()] ?: 0
+                        val subCount = VaultFolderPath.countImmediateSubfolders(folderPath, folders, allItems)
+                        val catCounts = VaultFolderPath.categoryCountsForFolder(folderPath, allItems)
+                        VaultFolderRowCard(
+                            path = folderPath,
+                            itemCount = count,
+                            subfolderCount = subCount,
+                            categoryCounts = catCounts,
+                            onClick = { onSelectFolder(folderPath) },
+                            onMoreClick = { folderActionTarget = folderPath },
+                            modifier = Modifier.testTag("vault_folder_card_${folderPath.lowercase().replace("/", "_").replace(" ", "_")}")
+                        )
+                    }
+                }
 
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = if (isSelected) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                        } else {
-                            MaterialTheme.colorScheme.surface
-                        },
-                        border = BorderStroke(
-                            width = if (isSelected) 2.dp else 1.dp,
-                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(MaterialTheme.shapes.medium)
-                            .combinedClickable(
-                                onClick = {
-                                    if (inSelectionMode) {
-                                        selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
+                // Direct Items Section (Accounts inside this folder, or Unfiled/All/Search results)
+                if (directItemsHere.isNotEmpty()) {
+                    if (immediateSubfolders.isNotEmpty()) {
+                        item(key = "section_items_header") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp, bottom = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = if (activeRealFolder == null) {
+                                        "Unfiled Items (${directItemsHere.size})"
                                     } else {
-                                        onOpenItem(item.id)
-                                    }
-                                },
-                                onLongClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    selectionModeActive = true
-                                    selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
-                                }
-                            )
-                            .testTag("vault_item_card_${item.id}")
-                    ) {
-                        Column(
+                                        "Items in ${VaultFolderPath.displayName(activeRealFolder)} (${directItemsHere.size})"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "Long-press to move",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    items(directItemsHere, key = { it.id }) { item ->
+                        val isSelected = activeSelection.contains(item.id)
+                        val linkedCats = linkedCategoriesByParentId[item.id].orEmpty()
+                        val parentTitle = item.linkedParentId?.let { allItemsById[it]?.title }
+                        val status = AccountStatus.fromKey(item.accountStatus)
+                        val authInfo = if (item.category == VaultCategory.AUTHENTICATOR) authById[item.id] else null
+
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            },
+                            border = BorderStroke(
+                                width = if (isSelected) 2.dp else 1.dp,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                .clip(MaterialTheme.shapes.medium)
+                                .combinedClickable(
+                                    onClick = {
+                                        if (inSelectionMode) {
+                                            selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
+                                        } else {
+                                            onOpenItem(item.id)
+                                        }
+                                    },
+                                    onLongClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        selectionModeActive = true
+                                        selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
+                                    }
+                                )
+                                .testTag("vault_item_card_${item.id}")
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                if (inSelectionMode) {
-                                    Icon(
-                                        imageVector = if (isSelected) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
-                                        contentDescription = if (isSelected) "Selected" else "Not selected",
-                                        tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                } else {
-                                    ServiceMonogramBadge(label = item.title)
-                                }
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = item.title,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        AccountStatusPill(status = status)
-                                    }
-                                    Text(
-                                        text = item.subtitle.ifBlank { item.category.displayName },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                if (!inSelectionMode) {
-                                    IconButton(
-                                        onClick = { onToggleItemFavorite(item.id, !item.isFavorite) },
-                                        modifier = Modifier.minimumInteractiveComponentSize()
-                                    ) {
-                                        Icon(
-                                            imageVector = if (item.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                                            contentDescription = if (item.isFavorite) "Remove from favorites" else "Add to favorites",
-                                            tint = if (item.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-
-                            val hasMetaOrQuickActions = item.folderName.isNotBlank() ||
-                                linkedCats.isNotEmpty() ||
-                                parentTitle != null ||
-                                (!inSelectionMode && (
-                                    item.category == VaultCategory.PASSWORD ||
-                                        item.category == VaultCategory.AUTHENTICATOR ||
-                                        item.category == VaultCategory.COOKIE
-                                    ))
-                            if (hasMetaOrQuickActions) {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(end = 4.dp),
+                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                        modifier = Modifier.weight(1f)
+                                    if (inSelectionMode) {
+                                        Icon(
+                                            imageVector = if (isSelected) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                                            contentDescription = if (isSelected) "Selected" else "Not selected",
+                                            tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    } else {
+                                        ServiceMonogramBadge(label = item.title)
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
-                                        if (item.folderName.isNotBlank() && selectedFolder == null) {
-                                            CompactMetaBadge(
-                                                label = item.folderName,
-                                                containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = item.title,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
                                             )
+                                            AccountStatusPill(status = status)
                                         }
-                                        if (parentTitle != null) {
-                                            CompactMetaBadge(
-                                                label = "↗ $parentTitle",
-                                                containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
-                                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-                                            )
-                                        }
-                                        linkedCats.take(3).forEach { cat ->
-                                            CompactMetaBadge(
-                                                label = cat.shortBadgeLabel(),
-                                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                            )
-                                        }
-                                        if (linkedCats.isEmpty() && parentTitle == null && selectedCategory == null) {
-                                            CompactMetaBadge(label = item.category.shortBadgeLabel())
-                                        }
+                                        Text(
+                                            text = item.subtitle.ifBlank { item.category.displayName },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                     if (!inSelectionMode) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            when (item.category) {
-                                                VaultCategory.PASSWORD -> {
-                                                    if (item.subtitle.isNotBlank()) {
+                                        IconButton(
+                                            onClick = { onToggleItemFavorite(item.id, !item.isFavorite) },
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        ) {
+                                            Icon(
+                                                imageVector = if (item.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                                                contentDescription = if (item.isFavorite) "Remove from favorites" else "Add to favorites",
+                                                tint = if (item.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Live 6-digit 2FA Code right inside Vault cards!
+                                if (authInfo != null && !inSelectionMode) {
+                                    val period = authInfo.periodSeconds.coerceAtLeast(15)
+                                    val remaining = period - (nowSeconds % period).toInt()
+                                    val progress = remaining.toFloat() / period.toFloat()
+                                    val code = remember(authInfo.secretBase32, nowSeconds / period, authInfo.algorithm, authInfo.digits) {
+                                        runCatching {
+                                            TotpEngine.generateCode(
+                                                secretBase32 = authInfo.secretBase32,
+                                                timeMillis = nowSeconds * 1000L,
+                                                periodSeconds = period,
+                                                digits = authInfo.digits,
+                                                algorithm = authInfo.algorithm
+                                            ).code
+                                        }.getOrDefault("------")
+                                    }
+                                    val formatted = if (code.length == 6) "${code.substring(0, 3)} ${code.substring(3)}" else code
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(end = 6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = formatted,
+                                                    style = MonoSecretStyle.copy(
+                                                        fontSize = MaterialTheme.typography.titleLarge.fontSize,
+                                                        fontWeight = FontWeight.Bold
+                                                    ),
+                                                    color = if (remaining <= 5) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                                )
+                                                Text(
+                                                    text = "${remaining}s",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (remaining <= 5) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { onQuickCopyItem(item, QuickCopyTarget.LINKED_2FA) },
+                                                modifier = Modifier.minimumInteractiveComponentSize()
+                                            ) {
+                                                Icon(
+                                                    Icons.Outlined.ContentCopy,
+                                                    contentDescription = "Copy 2FA code",
+                                                    modifier = Modifier.size(18.dp),
+                                                    tint = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        }
+                                        LinearProgressIndicator(
+                                            progress = { progress },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            color = if (remaining <= 5) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+
+                                val showMetaRow = (item.folderName.isNotBlank() && isSearchingOrFiltering) ||
+                                    (item.folderName.isNotBlank() && activeRealFolder == null && showAllItemsAtRoot) ||
+                                    linkedCats.isNotEmpty() ||
+                                    parentTitle != null ||
+                                    (!inSelectionMode && (
+                                        item.category == VaultCategory.PASSWORD ||
+                                            item.category == VaultCategory.COOKIE
+                                        )) ||
+                                    authInfo == null
+                                if (showMetaRow) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(end = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            if (item.folderName.isNotBlank() && (isSearchingOrFiltering || (activeRealFolder == null && showAllItemsAtRoot))) {
+                                                CompactMetaBadge(
+                                                    label = VaultFolderPath.displayBreadcrumb(item.folderName),
+                                                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                                )
+                                            }
+                                            if (parentTitle != null) {
+                                                CompactMetaBadge(
+                                                    label = "↗ $parentTitle",
+                                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
+                                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                                )
+                                            }
+                                            linkedCats.take(3).forEach { cat ->
+                                                CompactMetaBadge(
+                                                    label = cat.shortBadgeLabel(),
+                                                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                                )
+                                            }
+                                            if (linkedCats.isEmpty() && parentTitle == null && selectedCategory == null) {
+                                                CompactMetaBadge(label = item.category.shortBadgeLabel())
+                                            }
+                                        }
+                                        if (!inSelectionMode) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                when (item.category) {
+                                                    VaultCategory.PASSWORD -> {
+                                                        if (item.subtitle.isNotBlank()) {
+                                                            IconButton(
+                                                                onClick = { onQuickCopyItem(item, QuickCopyTarget.USERNAME_OR_EMAIL) },
+                                                                modifier = Modifier.minimumInteractiveComponentSize()
+                                                            ) {
+                                                                Icon(
+                                                                    Icons.Outlined.ContentCopy,
+                                                                    contentDescription = "Copy username/email",
+                                                                    modifier = Modifier.size(18.dp),
+                                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                                )
+                                                            }
+                                                        }
                                                         IconButton(
-                                                            onClick = { onQuickCopyItem(item, QuickCopyTarget.USERNAME_OR_EMAIL) },
+                                                            onClick = { onQuickCopyItem(item, QuickCopyTarget.PASSWORD) },
+                                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                                        ) {
+                                                            Icon(
+                                                                Icons.Outlined.Key,
+                                                                contentDescription = "Copy password",
+                                                                modifier = Modifier.size(18.dp),
+                                                                tint = MaterialTheme.colorScheme.primary
+                                                            )
+                                                        }
+                                                        if (linkedCats.contains(VaultCategory.AUTHENTICATOR)) {
+                                                            IconButton(
+                                                                onClick = { onQuickCopyItem(item, QuickCopyTarget.LINKED_2FA) },
+                                                                modifier = Modifier.minimumInteractiveComponentSize()
+                                                            ) {
+                                                                Icon(
+                                                                    Icons.Outlined.VerifiedUser,
+                                                                    contentDescription = "Copy linked 2FA code",
+                                                                    modifier = Modifier.size(18.dp),
+                                                                    tint = MaterialTheme.colorScheme.secondary
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    VaultCategory.COOKIE -> {
+                                                        IconButton(
+                                                            onClick = { onQuickCopyItem(item, QuickCopyTarget.COOKIE_HEADER) },
                                                             modifier = Modifier.minimumInteractiveComponentSize()
                                                         ) {
                                                             Icon(
                                                                 Icons.Outlined.ContentCopy,
-                                                                contentDescription = "Copy username/email",
+                                                                contentDescription = "Copy cookie header",
                                                                 modifier = Modifier.size(18.dp),
-                                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                                tint = MaterialTheme.colorScheme.primary
                                                             )
                                                         }
                                                     }
-                                                    IconButton(
-                                                        onClick = { onQuickCopyItem(item, QuickCopyTarget.PASSWORD) },
-                                                        modifier = Modifier.minimumInteractiveComponentSize()
-                                                    ) {
-                                                        Icon(
-                                                            Icons.Outlined.Key,
-                                                            contentDescription = "Copy password",
-                                                            modifier = Modifier.size(18.dp),
-                                                            tint = MaterialTheme.colorScheme.primary
-                                                        )
-                                                    }
-                                                    if (linkedCats.contains(VaultCategory.AUTHENTICATOR)) {
-                                                        IconButton(
-                                                            onClick = { onQuickCopyItem(item, QuickCopyTarget.LINKED_2FA) },
-                                                            modifier = Modifier.minimumInteractiveComponentSize()
-                                                        ) {
-                                                            Icon(
-                                                                Icons.Outlined.VerifiedUser,
-                                                                contentDescription = "Copy linked 2FA code",
-                                                                modifier = Modifier.size(18.dp),
-                                                                tint = MaterialTheme.colorScheme.secondary
-                                                            )
-                                                        }
-                                                    }
+                                                    else -> Unit
                                                 }
-                                                VaultCategory.AUTHENTICATOR -> {
-                                                    IconButton(
-                                                        onClick = { onQuickCopyItem(item, QuickCopyTarget.LINKED_2FA) },
-                                                        modifier = Modifier.minimumInteractiveComponentSize()
-                                                    ) {
-                                                        Icon(
-                                                            Icons.Outlined.VerifiedUser,
-                                                            contentDescription = "Copy 2FA code",
-                                                            modifier = Modifier.size(18.dp),
-                                                            tint = MaterialTheme.colorScheme.primary
-                                                        )
-                                                    }
-                                                }
-                                                VaultCategory.COOKIE -> {
-                                                    IconButton(
-                                                        onClick = { onQuickCopyItem(item, QuickCopyTarget.COOKIE_HEADER) },
-                                                        modifier = Modifier.minimumInteractiveComponentSize()
-                                                    ) {
-                                                        Icon(
-                                                            Icons.Outlined.ContentCopy,
-                                                            contentDescription = "Copy cookie header",
-                                                            modifier = Modifier.size(18.dp),
-                                                            tint = MaterialTheme.colorScheme.primary
-                                                        )
-                                                    }
-                                                }
-                                                else -> Unit
                                             }
                                         }
                                     }
@@ -885,6 +1279,93 @@ enum class QuickCopyTarget {
     PASSWORD,
     LINKED_2FA,
     COOKIE_HEADER
+}
+
+@Composable
+private fun QuickCreateFolderDialog(
+    parentFolder: String?,
+    onDismiss: () -> Unit,
+    onCreate: (String) -> Unit
+) {
+    var input by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Outlined.CreateNewFolder, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+        title = {
+            Text(
+                if (parentFolder == null) "Create Folder"
+                else "New Subfolder in ${VaultFolderPath.displayName(parentFolder)}"
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    if (parentFolder == null) {
+                        "Example: GitHub, Proton Mail, ChatGPT, or Micro-Jobs."
+                    } else {
+                        "Example: test1@gmail.com or Main Account — all passwords, 2FA, and recovery codes for this account can live inside."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    label = { Text(if (parentFolder == null) "Folder name" else "Account email or name") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("quick_create_folder_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onCreate(input.trim()) },
+                enabled = input.isNotBlank(),
+                modifier = Modifier.testTag("quick_create_folder_confirm")
+            ) {
+                Text("Create")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+private fun QuickRenameFolderDialog(
+    folderPath: String,
+    onDismiss: () -> Unit,
+    onRename: (String) -> Unit
+) {
+    var input by remember(folderPath) { mutableStateOf(VaultFolderPath.displayName(folderPath)) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Outlined.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+        title = { Text("Rename Folder") },
+        text = {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                label = { Text("New name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = { onRename(input.trim()) },
+                enabled = input.isNotBlank()
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 @Composable

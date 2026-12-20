@@ -283,4 +283,47 @@ class VaultOrganizationTest {
         assertNull(decodedLegacy.items.first().linkedParentId)
         assertTrue(decodedLegacy.customVaultFolders.isEmpty())
     }
+
+    @Test
+    fun `VaultFolderPath handles nested service and account folders cleanly`() {
+        val path = com.example.features.vault.VaultFolderPath.normalize("  GitHub / test1@gmail.com  ")
+        assertEquals("GitHub/test1@gmail.com", path)
+        assertEquals("GitHub", com.example.features.vault.VaultFolderPath.parentOf(path))
+        assertEquals("test1@gmail.com", com.example.features.vault.VaultFolderPath.displayName(path))
+        assertEquals("GitHub › test1@gmail.com", com.example.features.vault.VaultFolderPath.displayBreadcrumb(path))
+        assertEquals("GitHub/test2@gmail.com", com.example.features.vault.VaultFolderPath.join("GitHub", "test2@gmail.com"))
+        assertNull(com.example.features.vault.VaultFolderPath.parentOf("GitHub"))
+
+        val expanded = com.example.features.vault.VaultFolderPath.expandWithAncestors(
+            listOf("GitHub/test1@gmail.com", "GitHub/test2@gmail.com", "yahoo")
+        )
+        assertEquals(
+            listOf("GitHub", "GitHub/test1@gmail.com", "GitHub/test2@gmail.com", "yahoo"),
+            expanded
+        )
+
+        val rootChildren = com.example.features.vault.VaultFolderPath.immediateChildrenOf(null, expanded, emptyList())
+        assertEquals(listOf("GitHub", "yahoo"), rootChildren)
+
+        val githubChildren = com.example.features.vault.VaultFolderPath.immediateChildrenOf("GitHub", expanded, emptyList())
+        assertEquals(listOf("GitHub/test1@gmail.com", "GitHub/test2@gmail.com"), githubChildren)
+
+        assertTrue(com.example.features.vault.VaultFolderPath.isInsideOrEqual("GitHub/test1@gmail.com", "github"))
+        assertTrue(!com.example.features.vault.VaultFolderPath.isDirectMatch("GitHub/test1@gmail.com", "GitHub"))
+        assertTrue(com.example.features.vault.VaultFolderPath.isDirectMatch("GitHub/test1@gmail.com", "github/test1@gmail.com"))
+
+        assertEquals(
+            "DevHub/test1@gmail.com",
+            com.example.features.vault.VaultFolderPath.replacePrefix("GitHub/test1@gmail.com", "github", "DevHub")
+        )
+
+        val suggested = com.example.features.vault.VaultFolderPath.suggestSubfolderName(
+            listOf(
+                com.example.data.models.VaultItemSummary("1", VaultCategory.PASSWORD, "GitHub", "alice@proton.me", false, 1L, 1L),
+                com.example.data.models.VaultItemSummary("2", VaultCategory.AUTHENTICATOR, "GitHub", "alice@proton.me", false, 1L, 1L),
+                com.example.data.models.VaultItemSummary("3", VaultCategory.RECOVERY_CODES, "GitHub Recovery", "8 codes", false, 1L, 1L)
+            )
+        )
+        assertEquals("alice@proton.me", suggested)
+    }
 }

@@ -259,21 +259,24 @@ class VaultViewModel(
         container.preferencesStore.customAuthFolders,
         allSummaries
     ) { customVault, customAuth, items ->
-        (customVault + customAuth + items.map { it.folderName })
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinctBy { it.lowercase() }
-            .sortedBy { it.lowercase() }
+        com.example.features.vault.VaultFolderPath.expandWithAncestors(
+            customVault + customAuth + items.map { it.folderName }
+        )
     }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val folderCounts: StateFlow<Map<String, Int>> = allSummaries
         .map { items ->
-            items.asSequence()
-                .map { it.folderName.trim().lowercase() }
-                .filter { it.isNotEmpty() }
-                .groupingBy { it }
-                .eachCount()
+            val counts = HashMap<String, Int>()
+            for (item in items) {
+                val parts = com.example.features.vault.VaultFolderPath.segments(item.folderName)
+                var running = ""
+                for (part in parts) {
+                    running = if (running.isEmpty()) part.lowercase() else "$running/${part.lowercase()}"
+                    counts[running] = (counts[running] ?: 0) + 1
+                }
+            }
+            counts
         }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
@@ -317,7 +320,7 @@ class VaultViewModel(
             val matchesFolder = when (val f = criteria.folder) {
                 null -> true
                 UNFILED_FOLDER_KEY -> item.folderName.isBlank()
-                else -> item.folderName.trim().equals(f.trim(), ignoreCase = true)
+                else -> com.example.features.vault.VaultFolderPath.isInsideOrEqual(item.folderName, f)
             }
             val itemStatus = AccountStatus.fromKey(item.accountStatus)
             val matchesStatus = criteria.status == null || itemStatus == criteria.status
@@ -1079,13 +1082,13 @@ class VaultViewModel(
     }
 
     fun createVaultFolder(folderName: String) {
-        val clean = folderName.trim()
+        val clean = com.example.features.vault.VaultFolderPath.normalize(folderName)
         if (clean.isEmpty()) return
         recordActivity()
         viewModelScope.launch {
             runCatching { container.preferencesStore.addCustomVaultFolder(clean) }
                 .onSuccess {
-                    _statusMessage.value = "Folder \"$clean\" ready."
+                    _statusMessage.value = "Folder \"${com.example.features.vault.VaultFolderPath.displayBreadcrumb(clean)}\" ready."
                     triggerAutoBackup()
                 }
                 .onFailure { _statusMessage.value = it.localizedMessage ?: "Could not create folder." }
@@ -1093,18 +1096,37 @@ class VaultViewModel(
     }
 
     fun renameVaultFolder(oldName: String, newName: String) {
-        val cleanOld = oldName.trim()
-        val cleanNew = newName.trim()
+        val cleanOld = com.example.features.vault.VaultFolderPath.normalize(oldName)
+        val cleanNew = com.example.features.vault.VaultFolderPath.normalize(newName)
         if (cleanOld.isEmpty() || cleanNew.isEmpty() || cleanOld == cleanNew) return
         recordActivity()
         viewModelScope.launch {
             try {
-                container.vaultRepository.renameVaultFolder(cleanOld, cleanNew)
-                container.preferencesStore.renameCustomVaultFolder(cleanOld, cleanNew)
-                if (_selectedFolder.value?.equals(cleanOld, ignoreCase = true) == true) {
-                    _selectedFolder.value = cleanNew
+                // Rename exact folder and any nested subfolders (e.g. GitHub/* -> DevHub/*)
+                val affectedExactPaths = allSummaries.value
+                    .map { com.example.features.vault.VaultFolderPath.normalize(it.folderName) }
+                    .filter { com.example.features.vault.VaultFolderPath.isInsideOrEqual(it, cleanOld) }
+                    .distinct()
+                    .sortedByDescending { it.length }
+                for (exactOld in affectedExactPaths) {
+                    val replaced = com.example.features.vault.VaultFolderPath.replacePrefix(exactOld, cleanOld, cleanNew)
+                    if (replaced != exactOld) {
+                        container.vaultRepository.renameVaultFolder(exactOld, replaced)
+                    }
                 }
-                _statusMessage.value = "Renamed folder \"$cleanOld\" to \"$cleanNew\"."
+                // Keep custom folder prefs updated for old folder & nested subfolders
+                val customVault = container.preferencesStore.getCustomVaultFoldersOnce()
+                for (prefFolder in customVault) {
+                    if (com.example.features.vault.VaultFolderPath.isInsideOrEqual(prefFolder, cleanOld)) {
+                        val replaced = com.example.features.vault.VaultFolderPath.replacePrefix(prefFolder, cleanOld, cleanNew)
+                        container.preferencesStore.renameCustomVaultFolder(prefFolder, replaced)
+                    }
+                }
+                val currentSel = _selectedFolder.value
+                if (currentSel != null && com.example.features.vault.VaultFolderPath.isInsideOrEqual(currentSel, cleanOld)) {
+                    _selectedFolder.value = com.example.features.vault.VaultFolderPath.replacePrefix(currentSel, cleanOld, cleanNew)
+                }
+                _statusMessage.value = "Renamed folder to \"${com.example.features.vault.VaultFolderPath.displayBreadcrumb(cleanNew)}\"."
                 triggerAutoBackup()
             } catch (e: Exception) {
                 _statusMessage.value = e.localizedMessage ?: "Could not rename folder."
@@ -1113,27 +1135,35 @@ class VaultViewModel(
     }
 
     fun deleteVaultFolder(folderName: String) {
-        val clean = folderName.trim()
+        val clean = com.example.features.vault.VaultFolderPath.normalize(folderName)
         if (clean.isEmpty()) return
+        val parentFolder = com.example.features.vault.VaultFolderPath.parentOf(clean).orEmpty()
         recordActivity()
         viewModelScope.launch {
             try {
                 val members = allSummaries.value
-                    .filter { it.folderName.trim().equals(clean, ignoreCase = true) }
+                    .filter { com.example.features.vault.VaultFolderPath.isInsideOrEqual(it.folderName, clean) }
                     .map { it.id }
                     .toSet()
                 if (members.isNotEmpty()) {
-                    container.vaultRepository.moveItemsToFolder(members, "")
+                    // Move items safely to parent folder (or Unfiled at root) — never delete user data!
+                    container.vaultRepository.moveItemsToFolder(members, parentFolder)
                 }
-                container.preferencesStore.removeCustomVaultFolder(clean)
+                val customVault = container.preferencesStore.getCustomVaultFoldersOnce()
+                for (prefFolder in customVault) {
+                    if (com.example.features.vault.VaultFolderPath.isInsideOrEqual(prefFolder, clean)) {
+                        container.preferencesStore.removeCustomVaultFolder(prefFolder)
+                    }
+                }
                 container.preferencesStore.removeCustomAuthFolder(clean)
-                if (_selectedFolder.value?.equals(clean, ignoreCase = true) == true) {
-                    _selectedFolder.value = null
+                val currentSel = _selectedFolder.value
+                if (currentSel != null && com.example.features.vault.VaultFolderPath.isInsideOrEqual(currentSel, clean)) {
+                    _selectedFolder.value = parentFolder.ifBlank { null }
                 }
-                _statusMessage.value = if (members.isEmpty()) {
-                    "Deleted folder \"$clean\"."
-                } else {
-                    "Deleted folder \"$clean\" (items kept as Unfiled)."
+                _statusMessage.value = when {
+                    members.isEmpty() -> "Deleted folder \"${com.example.features.vault.VaultFolderPath.displayName(clean)}\"."
+                    parentFolder.isNotEmpty() -> "Deleted subfolder (items moved up to \"$parentFolder\")."
+                    else -> "Deleted folder (items kept safe in Unfiled)."
                 }
                 triggerAutoBackup()
             } catch (e: Exception) {
@@ -1145,7 +1175,7 @@ class VaultViewModel(
     fun moveItemsToFolder(itemIds: Set<String>, folderName: String) {
         val idsSnapshot = itemIds.toSet()
         if (idsSnapshot.isEmpty()) return
-        val cleanFolder = folderName.trim()
+        val cleanFolder = com.example.features.vault.VaultFolderPath.normalize(folderName)
         recordActivity()
         viewModelScope.launch {
             try {
@@ -1156,7 +1186,7 @@ class VaultViewModel(
                 _statusMessage.value = if (cleanFolder.isEmpty()) {
                     "Removed $count ${if (count == 1) "item" else "items"} from folder."
                 } else {
-                    "Moved $count ${if (count == 1) "item" else "items"} to \"$cleanFolder\"."
+                    "Moved $count ${if (count == 1) "item" else "items"} to \"${com.example.features.vault.VaultFolderPath.displayBreadcrumb(cleanFolder)}\"."
                 }
                 triggerAutoBackup()
             } catch (e: Exception) {

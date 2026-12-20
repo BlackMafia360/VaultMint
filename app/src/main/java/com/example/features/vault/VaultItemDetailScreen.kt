@@ -18,15 +18,19 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.FileCopy
+import androidx.compose.material.icons.outlined.LibraryAdd
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -36,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
@@ -59,6 +65,7 @@ import com.example.data.models.DecryptedVaultItem
 import com.example.data.models.VaultCategory
 import com.example.data.models.VaultItemSummary
 import com.example.data.models.VaultSecretPayload
+import com.example.features.authenticator.TotpEngine
 import com.example.ui.components.MasterPasswordPromptDialog
 import com.example.ui.components.QrCodeDialog
 import com.example.ui.components.QrCodePayloadFormatter
@@ -66,6 +73,7 @@ import com.example.ui.components.SecretFieldRow
 import com.example.ui.components.VaultCard
 import com.example.ui.components.icon
 import com.example.ui.theme.MonoSecretStyle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
@@ -127,6 +135,7 @@ fun VaultItemDetailScreen(
     var pendingQrModal by remember { mutableStateOf<PendingQrModalData?>(null) }
     var reauthError by remember { mutableStateOf<String?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
     var showFolderDialog by remember { mutableStateOf(false) }
     var showStatusDialog by remember { mutableStateOf(false) }
     var showLinkChildrenDialog by remember { mutableStateOf(false) }
@@ -354,9 +363,12 @@ fun VaultItemDetailScreen(
     item?.let { loaded ->
         if (showFolderDialog) {
             MoveToFolderDialog(
-                title = "Move \"${loaded.title}\" to Folder",
+                title = "Move \"${loaded.title}\"",
                 existingFolders = folders,
                 currentFolder = loaded.folderName,
+                initialBrowseFolder = loaded.folderName.takeIf { it.isNotBlank() }?.let(VaultFolderPath::parentOf),
+                suggestedSubfolderName = loaded.subtitle.takeIf { it.contains('@') && !it.contains(' ') },
+                allItems = allItems,
                 onDismiss = { showFolderDialog = false },
                 onSelectFolder = { nextFolder ->
                     showFolderDialog = false
@@ -459,14 +471,6 @@ fun VaultItemDetailScreen(
                                 tint = if (loaded.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        if (loaded.category != VaultCategory.PASSKEY) {
-                            IconButton(
-                                onClick = { requestDuplicate(loaded) },
-                                modifier = Modifier.testTag("detail_duplicate_button")
-                            ) {
-                                Icon(Icons.Outlined.FileCopy, contentDescription = "Duplicate as template")
-                            }
-                        }
                         IconButton(
                             onClick = { requestEdit(loaded) },
                             modifier = Modifier.testTag("detail_edit_button")
@@ -478,6 +482,28 @@ fun VaultItemDetailScreen(
                             modifier = Modifier.testTag("detail_delete_button")
                         ) {
                             Icon(Icons.Outlined.Delete, contentDescription = "Delete")
+                        }
+                        if (loaded.category != VaultCategory.PASSKEY) {
+                            IconButton(
+                                onClick = { showOverflowMenu = true },
+                                modifier = Modifier.testTag("detail_more_button")
+                            ) {
+                                Icon(Icons.Outlined.MoreVert, contentDescription = "More options")
+                            }
+                            DropdownMenu(
+                                expanded = showOverflowMenu,
+                                onDismissRequest = { showOverflowMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Duplicate as Template") },
+                                    leadingIcon = { Icon(Icons.Outlined.LibraryAdd, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        requestDuplicate(loaded)
+                                    },
+                                    modifier = Modifier.testTag("detail_duplicate_button")
+                                )
+                            }
                         }
                     }
                 }
@@ -601,10 +627,75 @@ fun VaultItemDetailScreen(
                     }
 
                     is VaultSecretPayload.AuthenticatorAccount -> {
+                        val period = p.periodSeconds.coerceAtLeast(15)
+                        var nowSeconds by remember { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
+                        LaunchedEffect(p.secretBase32, period) {
+                            while (true) {
+                                nowSeconds = System.currentTimeMillis() / 1000L
+                                delay(1000L)
+                            }
+                        }
+                        val remaining = period - (nowSeconds % period).toInt()
+                        val progress = remaining.toFloat() / period.toFloat()
+                        val liveCode = remember(p.secretBase32, nowSeconds / period, p.algorithm, p.digits) {
+                            runCatching {
+                                TotpEngine.generateCode(
+                                    secretBase32 = p.secretBase32,
+                                    timeMillis = nowSeconds * 1000L,
+                                    periodSeconds = period,
+                                    digits = p.digits,
+                                    algorithm = p.algorithm
+                                ).code
+                            }.getOrDefault("------")
+                        }
+                        val formattedLiveCode = if (liveCode.length == 6) "${liveCode.substring(0, 3)} ${liveCode.substring(3)}" else liveCode
+                        VaultCard(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        "Live 2FA Code",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = formattedLiveCode,
+                                        style = MonoSecretStyle.copy(
+                                            fontSize = MaterialTheme.typography.headlineLarge.fontSize,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = if (remaining <= 5) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = { requestCopy(null, false, "2FA Code", liveCode) },
+                                    modifier = Modifier.testTag("detail_copy_live_2fa_button")
+                                ) {
+                                    Icon(Icons.Outlined.ContentCopy, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Copy")
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = if (remaining <= 5) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "Refreshes in ${remaining}s",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (remaining <= 5) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         SecretFieldRow("Issuer", p.issuer, false, true, {}, { requestCopy(null, false, "Issuer", p.issuer) })
                         SecretFieldRow("Account", p.accountName, false, true, {}, { requestCopy(null, false, "Account", p.accountName) })
                         if (p.folderName.isNotBlank()) {
-                            SecretFieldRow("Folder", p.folderName, false, true, {}, {})
+                            SecretFieldRow("Folder", VaultFolderPath.displayBreadcrumb(p.folderName), false, true, {}, {})
                         }
                         SecretFieldRow(
                             label = "Secret Key",

@@ -17,10 +17,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Cookie
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Visibility
@@ -95,6 +95,7 @@ fun VaultItemEditorScreen(
     onSave: (String?, VaultSecretPayload, Boolean, (String) -> Unit) -> Unit,
     onCancel: () -> Unit,
     duplicateFromItemId: String? = null,
+    initialFolderName: String = "",
     availableFolders: List<String> = emptyList(),
     allParentCandidates: List<VaultItemSummary> = emptyList(),
     onSaveWithOrg: ((String?, VaultSecretPayload, Boolean, String, AccountStatus, String?, (String) -> Unit) -> Unit)? = null
@@ -106,7 +107,7 @@ fun VaultItemEditorScreen(
     val sourceLoadId = existingItemId ?: duplicateFromItemId
     var category by remember { mutableStateOf(initialCategory) }
     var isFavorite by remember { mutableStateOf(false) }
-    var folderName by remember { mutableStateOf("") }
+    var folderName by remember(initialFolderName) { mutableStateOf(VaultFolderPath.normalize(initialFolderName)) }
     var accountStatus by remember { mutableStateOf(AccountStatus.NONE) }
     var linkedParentId by remember { mutableStateOf<String?>(null) }
     var showPickParentDialog by remember { mutableStateOf(false) }
@@ -313,7 +314,7 @@ fun VaultItemEditorScreen(
         } else if (initialCategory == VaultCategory.API_KEY) {
             f7 = "Development"
         } else if (initialCategory == VaultCategory.AUTHENTICATOR) {
-            f7 = ""
+            f7 = VaultFolderPath.normalize(initialFolderName)
         } else if (initialCategory == VaultCategory.COOKIE) {
             f5 = "JSON / Netscape"
         }
@@ -1099,12 +1100,12 @@ fun VaultItemEditorScreen(
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 items(availableFolders) { folder ->
                                     FilterChip(
-                                        selected = folderName.trim().equals(folder, ignoreCase = true),
+                                        selected = VaultFolderPath.isEqual(folderName, folder),
                                         onClick = {
                                             onUserActivity()
-                                            folderName = if (folderName.trim().equals(folder, ignoreCase = true)) "" else folder
+                                            folderName = if (VaultFolderPath.isEqual(folderName, folder)) "" else folder
                                         },
-                                        label = { Text(folder) }
+                                        label = { Text(VaultFolderPath.displayBreadcrumb(folder)) }
                                     )
                                 }
                             }
@@ -1114,7 +1115,7 @@ fun VaultItemEditorScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Outlined.Label, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(Icons.AutoMirrored.Outlined.Label, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("Account Status", style = MaterialTheme.typography.labelLarge)
                     }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

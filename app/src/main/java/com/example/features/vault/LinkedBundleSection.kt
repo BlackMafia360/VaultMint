@@ -18,13 +18,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.outlined.AlternateEmail
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Fullscreen
-import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.VerifiedUser
@@ -88,12 +88,19 @@ internal fun ItemOrganizationChipsBar(
         AssistChip(
             onClick = onChangeFolderClick,
             leadingIcon = { Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(16.dp)) },
-            label = { Text(folderName.ifBlank { "Add Folder" }) },
+            label = {
+                Text(
+                    if (folderName.isBlank()) "Add Folder"
+                    else VaultFolderPath.displayBreadcrumb(folderName),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
             modifier = Modifier.testTag("detail_folder_chip")
         )
         AssistChip(
             onClick = onChangeStatusClick,
-            leadingIcon = { Icon(Icons.Outlined.Label, contentDescription = null, modifier = Modifier.size(16.dp)) },
+            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Label, contentDescription = null, modifier = Modifier.size(16.dp)) },
             label = { Text(if (status == AccountStatus.NONE) "Set Status" else status.label) },
             modifier = Modifier.testTag("detail_status_chip")
         )

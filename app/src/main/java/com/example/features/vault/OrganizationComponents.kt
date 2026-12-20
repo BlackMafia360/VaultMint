@@ -3,6 +3,7 @@ package com.example.features.vault
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,7 +17,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AlternateEmail
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CreateNewFolder
@@ -26,6 +30,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOff
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
@@ -129,21 +134,194 @@ fun VaultCategory.shortBadgeLabel(): String = when (this) {
 }
 
 @Composable
+fun VaultFolderRowCard(
+    path: String,
+    itemCount: Int,
+    subfolderCount: Int = 0,
+    categoryCounts: Map<VaultCategory, Int> = emptyMap(),
+    onClick: () -> Unit,
+    onMoreClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val label = VaultFolderPath.displayName(path)
+    val isEmailFolder = label.contains('@')
+    Surface(
+        onClick = onClick,
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = if (onMoreClick != null) 4.dp else 12.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (isEmailFolder) {
+                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f)
+                } else {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
+                },
+                modifier = Modifier.size(42.dp)
+            ) {
+                androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (isEmailFolder) {
+                            androidx.compose.material.icons.Icons.Outlined.AlternateEmail
+                        } else {
+                            Icons.Outlined.Folder
+                        },
+                        contentDescription = null,
+                        tint = if (isEmailFolder) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        },
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val subtitleText = buildString {
+                    if (subfolderCount > 0) {
+                        append("$subfolderCount ${if (subfolderCount == 1) "account" else "accounts"} • ")
+                    }
+                    append("$itemCount ${if (itemCount == 1) "item" else "items"}")
+                }
+                Text(
+                    text = subtitleText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (categoryCounts.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val order = listOf(
+                            VaultCategory.PASSWORD,
+                            VaultCategory.AUTHENTICATOR,
+                            VaultCategory.RECOVERY_CODES,
+                            VaultCategory.COOKIE,
+                            VaultCategory.PASSKEY
+                        )
+                        order.forEach { cat ->
+                            val cnt = categoryCounts[cat] ?: 0
+                            if (cnt > 0) {
+                                CompactMetaBadge(
+                                    label = if (cnt > 1) "${cat.shortBadgeLabel()} ×$cnt" else cat.shortBadgeLabel(),
+                                    containerColor = if (cat == VaultCategory.AUTHENTICATOR) {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+                                    },
+                                    contentColor = if (cat == VaultCategory.AUTHENTICATOR) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (onMoreClick != null) {
+                IconButton(
+                    onClick = onMoreClick,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(
+                        imageVector = androidx.compose.material.icons.Icons.Outlined.MoreVert,
+                        contentDescription = "Folder options for $label",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                Icon(
+                    imageVector = androidx.compose.material.icons.Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun MoveToFolderDialog(
     title: String,
     existingFolders: List<String>,
     currentFolder: String = "",
+    initialBrowseFolder: String? = null,
+    suggestedSubfolderName: String? = null,
+    allItems: List<VaultItemSummary> = emptyList(),
     onDismiss: () -> Unit,
     onSelectFolder: (String) -> Unit
 ) {
+    var browseFolder by remember(initialBrowseFolder) {
+        mutableStateOf(initialBrowseFolder?.let(VaultFolderPath::normalize)?.takeIf { it.isNotEmpty() })
+    }
     var newFolderInput by remember { mutableStateOf("") }
+
+    val childFolders = remember(browseFolder, existingFolders, allItems) {
+        VaultFolderPath.immediateChildrenOf(browseFolder, existingFolders, allItems)
+    }
+    val parentOfBrowse = browseFolder?.let(VaultFolderPath::parentOf)
+    val cleanSuggested = suggestedSubfolderName?.trim()?.takeIf { it.isNotEmpty() }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Outlined.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text(title) },
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title)
+                if (browseFolder != null) {
+                    Text(
+                        text = "Inside: ${VaultFolderPath.displayBreadcrumb(browseFolder!!)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (browseFolder != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(onClick = { browseFolder = parentOfBrowse }) {
+                            Icon(
+                                androidx.compose.material.icons.Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (parentOfBrowse == null) "All folders" else VaultFolderPath.displayName(parentOfBrowse))
+                        }
+                        TextButton(
+                            onClick = { onSelectFolder(browseFolder!!) },
+                            modifier = Modifier.testTag("move_here_button")
+                        ) {
+                            Text("Move here")
+                        }
+                    }
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -152,7 +330,12 @@ fun MoveToFolderDialog(
                     OutlinedTextField(
                         value = newFolderInput,
                         onValueChange = { newFolderInput = it },
-                        label = { Text("New folder (e.g., Proton Mail)") },
+                        label = {
+                            Text(
+                                if (browseFolder == null) "New folder (e.g., GitHub)"
+                                else "New subfolder (e.g., email@gmail.com)"
+                            )
+                        },
                         singleLine = true,
                         modifier = Modifier
                             .weight(1f)
@@ -160,15 +343,46 @@ fun MoveToFolderDialog(
                     )
                     Button(
                         onClick = {
-                            val clean = newFolderInput.trim()
+                            val clean = VaultFolderPath.normalize(newFolderInput)
                             if (clean.isNotEmpty()) {
-                                onSelectFolder(clean)
+                                onSelectFolder(VaultFolderPath.join(browseFolder, clean))
                             }
                         },
                         enabled = newFolderInput.isNotBlank(),
                         modifier = Modifier.testTag("create_and_move_folder_button")
                     ) {
-                        Icon(Icons.Outlined.Add, contentDescription = "Create folder", modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.Add, contentDescription = "Create and move", modifier = Modifier.size(18.dp))
+                    }
+                }
+                if (cleanSuggested != null && browseFolder != null) {
+                    val suggestedFull = VaultFolderPath.join(browseFolder, cleanSuggested)
+                    Surface(
+                        onClick = { onSelectFolder(suggestedFull) },
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                androidx.compose.material.icons.Icons.Outlined.AlternateEmail,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Use \"$cleanSuggested\"",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
                 HorizontalDivider()
@@ -178,33 +392,47 @@ fun MoveToFolderDialog(
                         .heightIn(max = 260.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    item {
-                        Surface(
-                            shape = MaterialTheme.shapes.small,
-                            color = if (currentFolder.isBlank()) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSelectFolder("") }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    if (browseFolder == null) {
+                        item {
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = if (currentFolder.isBlank()) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectFolder("") }
                             ) {
-                                Icon(Icons.Outlined.FolderOff, contentDescription = null, modifier = Modifier.size(20.dp))
-                                Text("No Folder (Unfiled)", modifier = Modifier.weight(1f))
-                                if (currentFolder.isBlank()) {
-                                    Icon(Icons.Outlined.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(Icons.Outlined.FolderOff, contentDescription = null, modifier = Modifier.size(20.dp))
+                                    Text("No Folder (Unfiled)", modifier = Modifier.weight(1f))
+                                    if (currentFolder.isBlank()) {
+                                        Icon(Icons.Outlined.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)
+                                    }
                                 }
                             }
                         }
                     }
-                    items(existingFolders, key = { it.lowercase() }) { folder ->
-                        val isCurrent = currentFolder.trim().equals(folder, ignoreCase = true)
+                    if (childFolders.isEmpty() && browseFolder != null) {
+                        item {
+                            Text(
+                                "No subfolders inside ${VaultFolderPath.displayName(browseFolder!!)} yet. Type an email above to create one, or tap \"Move here\".",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                        }
+                    }
+                    items(childFolders, key = { it.lowercase() }) { folder ->
+                        val isCurrent = currentFolder.isNotBlank() && VaultFolderPath.isEqual(currentFolder, folder)
+                        val display = VaultFolderPath.displayName(folder)
+                        val subCount = VaultFolderPath.countImmediateSubfolders(folder, existingFolders, allItems)
                         Surface(
                             shape = MaterialTheme.shapes.small,
                             color = if (isCurrent) {
@@ -212,19 +440,48 @@ fun MoveToFolderDialog(
                             } else {
                                 MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
                             },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSelectFolder(folder) }
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectFolder(folder) }
+                                    .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Outlined.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                                Text(folder, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Icon(
+                                    imageVector = if (display.contains('@')) {
+                                        androidx.compose.material.icons.Icons.Outlined.AlternateEmail
+                                    } else {
+                                        Icons.Outlined.Folder
+                                    },
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(display, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                                    if (subCount > 0) {
+                                        Text(
+                                            "$subCount ${if (subCount == 1) "account" else "accounts"}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
                                 if (isCurrent) {
                                     Icon(Icons.Outlined.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)
+                                }
+                                IconButton(
+                                    onClick = { browseFolder = folder },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(
+                                        imageVector = androidx.compose.material.icons.Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                        contentDescription = "Open $display to pick or add subfolder",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
                         }
@@ -243,6 +500,7 @@ fun MoveToFolderDialog(
 fun ManageFoldersDialog(
     folders: List<String>,
     folderCounts: Map<String, Int>,
+    initialParentFolder: String? = null,
     onDismiss: () -> Unit,
     onCreateFolder: (String) -> Unit,
     onRenameFolder: (String, String) -> Unit,
@@ -251,6 +509,9 @@ fun ManageFoldersDialog(
     var newFolderName by remember { mutableStateOf("") }
     var editingFolder by remember { mutableStateOf<String?>(null) }
     var renameInput by remember { mutableStateOf("") }
+    var targetParent by remember(initialParentFolder) {
+        mutableStateOf(initialParentFolder?.let(VaultFolderPath::normalize)?.takeIf { it.isNotEmpty() })
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -258,6 +519,13 @@ fun ManageFoldersDialog(
         title = { Text("Manage Folders") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (targetParent != null) {
+                    Text(
+                        text = "New folder will be created inside \"${VaultFolderPath.displayBreadcrumb(targetParent!!)}\"",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -266,7 +534,12 @@ fun ManageFoldersDialog(
                     OutlinedTextField(
                         value = newFolderName,
                         onValueChange = { newFolderName = it },
-                        label = { Text("New folder (e.g., Proton Mail)") },
+                        label = {
+                            Text(
+                                if (targetParent == null) "New folder (e.g., GitHub)"
+                                else "Subfolder (e.g., email@gmail.com)"
+                            )
+                        },
                         singleLine = true,
                         modifier = Modifier
                             .weight(1f)
@@ -274,9 +547,9 @@ fun ManageFoldersDialog(
                     )
                     Button(
                         onClick = {
-                            val clean = newFolderName.trim()
+                            val clean = VaultFolderPath.normalize(newFolderName)
                             if (clean.isNotEmpty()) {
-                                onCreateFolder(clean)
+                                onCreateFolder(VaultFolderPath.join(targetParent, clean))
                                 newFolderName = ""
                             }
                         },
@@ -288,7 +561,7 @@ fun ManageFoldersDialog(
                 }
                 if (folders.isEmpty()) {
                     Text(
-                        "No folders yet. Create folders like \"Proton Mail\", \"Gmail\", or \"Micro-Jobs\" to group all related passwords, 2FA, recovery codes, and cookies together.",
+                        "No folders yet. Create a service folder (like \"GitHub\"), then add email subfolders inside it (like \"GitHub/me@gmail.com\").",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -301,6 +574,9 @@ fun ManageFoldersDialog(
                     ) {
                         items(folders, key = { it.lowercase() }) { folder ->
                             val count = folderCounts[folder.lowercase()] ?: 0
+                            val depth = (VaultFolderPath.segments(folder).size - 1).coerceAtLeast(0)
+                            val shortName = VaultFolderPath.displayName(folder)
+                            val parentPath = VaultFolderPath.parentOf(folder)
                             if (editingFolder == folder) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -311,12 +587,18 @@ fun ManageFoldersDialog(
                                         value = renameInput,
                                         onValueChange = { renameInput = it },
                                         singleLine = true,
+                                        label = { Text("Folder name") },
                                         modifier = Modifier.weight(1f)
                                     )
                                     TextButton(onClick = {
-                                        val clean = renameInput.trim()
+                                        val clean = VaultFolderPath.normalize(renameInput)
                                         if (clean.isNotEmpty()) {
-                                            onRenameFolder(folder, clean)
+                                            val updatedPath = if (parentPath != null && !clean.contains('/')) {
+                                                VaultFolderPath.join(parentPath, clean)
+                                            } else {
+                                                clean
+                                            }
+                                            onRenameFolder(folder, updatedPath)
                                         }
                                         editingFolder = null
                                     }) { Text("Save") }
@@ -325,23 +607,29 @@ fun ManageFoldersDialog(
                                 Surface(
                                     shape = MaterialTheme.shapes.small,
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = (depth * 14).dp)
                                 ) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                            .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Icon(
-                                            Icons.Outlined.Folder,
+                                            imageVector = if (shortName.contains('@')) {
+                                                androidx.compose.material.icons.Icons.Outlined.AlternateEmail
+                                            } else {
+                                                Icons.Outlined.Folder
+                                            },
                                             contentDescription = null,
                                             tint = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Spacer(Modifier.width(8.dp))
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(folder, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(shortName, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             Text(
                                                 "$count ${if (count == 1) "item" else "items"}",
                                                 style = MaterialTheme.typography.labelSmall,
@@ -351,11 +639,11 @@ fun ManageFoldersDialog(
                                         IconButton(
                                             onClick = {
                                                 editingFolder = folder
-                                                renameInput = folder
+                                                renameInput = shortName
                                             },
                                             modifier = Modifier.minimumInteractiveComponentSize()
                                         ) {
-                                            Icon(Icons.Outlined.Edit, contentDescription = "Rename $folder", modifier = Modifier.size(18.dp))
+                                            Icon(Icons.Outlined.Edit, contentDescription = "Rename $shortName", modifier = Modifier.size(18.dp))
                                         }
                                         IconButton(
                                             onClick = { onDeleteFolder(folder) },
@@ -363,7 +651,7 @@ fun ManageFoldersDialog(
                                         ) {
                                             Icon(
                                                 Icons.Outlined.DeleteOutline,
-                                                contentDescription = "Delete $folder",
+                                                contentDescription = "Delete $shortName",
                                                 tint = MaterialTheme.colorScheme.error,
                                                 modifier = Modifier.size(18.dp)
                                             )
