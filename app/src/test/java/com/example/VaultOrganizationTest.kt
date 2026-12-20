@@ -416,5 +416,29 @@ class VaultOrganizationTest {
         assertEquals(0, com.example.features.vault.VaultFolderPath.scoreParentMatch(proton, hints))
         assertEquals(0, com.example.features.vault.VaultFolderPath.scoreParentMatch(yahoo, hints))
     }
+
+    @Test
+    fun `flattenTree keeps email subfolders grouped directly under their parent folder`() {
+        val flattened = com.example.features.vault.VaultFolderPath.flattenTree(
+            allFolders = listOf(
+                "Github-Backup",
+                "Github/z@yahoo.com",
+                "Github/ariyankhan2837@yahoo.com",
+                "Chatgpt/a@gmail.com"
+            )
+        )
+        assertEquals(
+            listOf(
+                "Chatgpt",
+                "Chatgpt/a@gmail.com",
+                "Github",
+                "Github/ariyankhan2837@yahoo.com",
+                "Github/z@yahoo.com",
+                "Github-Backup"
+            ),
+            flattened
+        )
+    }
 }
+
 

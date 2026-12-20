@@ -13,12 +13,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.LibraryAdd
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.StarOutline
@@ -514,17 +516,47 @@ fun VaultItemDetailScreen(
                         ) {
                             Icon(Icons.Outlined.Delete, contentDescription = "Delete")
                         }
-                        if (loaded.category != VaultCategory.PASSKEY) {
-                            IconButton(
-                                onClick = { showOverflowMenu = true },
-                                modifier = Modifier.testTag("detail_more_button")
-                            ) {
-                                Icon(Icons.Outlined.MoreVert, contentDescription = "More options")
+                        IconButton(
+                            onClick = { showOverflowMenu = true },
+                            modifier = Modifier.testTag("detail_more_button")
+                        ) {
+                            Icon(Icons.Outlined.MoreVert, contentDescription = "More options")
+                        }
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Move to Folder") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showFolderDialog = true
+                                },
+                                modifier = Modifier.testTag("detail_menu_move_folder")
+                            )
+                            if (loaded.category != VaultCategory.PASSWORD) {
+                                DropdownMenuItem(
+                                    text = { Text("Link to Account") },
+                                    leadingIcon = { Icon(Icons.Outlined.Link, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showPickParentDialog = true
+                                    },
+                                    modifier = Modifier.testTag("detail_menu_link_account")
+                                )
+                            } else {
+                                DropdownMenuItem(
+                                    text = { Text("Attach 2FA / Recovery / Cookie") },
+                                    leadingIcon = { Icon(Icons.Outlined.Link, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showLinkChildrenDialog = true
+                                    },
+                                    modifier = Modifier.testTag("detail_menu_attach_items")
+                                )
                             }
-                            DropdownMenu(
-                                expanded = showOverflowMenu,
-                                onDismissRequest = { showOverflowMenu = false }
-                            ) {
+                            if (loaded.category != VaultCategory.PASSKEY) {
                                 DropdownMenuItem(
                                     text = { Text("Duplicate as Template") },
                                     leadingIcon = { Icon(Icons.Outlined.LibraryAdd, contentDescription = null) },

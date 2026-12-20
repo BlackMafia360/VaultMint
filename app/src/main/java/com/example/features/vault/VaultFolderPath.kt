@@ -101,6 +101,38 @@ object VaultFolderPath {
     }
 
     /**
+     * Returns all folder paths in depth-first pre-order so every subfolder stays
+     * directly underneath its parent folder (even when sibling names contain '-' or spaces).
+     */
+    fun flattenTree(
+        allFolders: Iterable<String>,
+        allItems: Iterable<VaultItemSummary> = emptyList()
+    ): List<String> {
+        val combined = ArrayList<String>()
+        combined.addAll(allFolders)
+        for (item in allItems) {
+            if (item.folderName.isNotBlank()) combined.add(item.folderName)
+        }
+        val expanded = expandWithAncestors(combined)
+        val childrenByParent = LinkedHashMap<String?, MutableList<String>>()
+        for (path in expanded) {
+            val parentKey = parentOf(path)?.lowercase()
+            childrenByParent.getOrPut(parentKey) { ArrayList() }.add(path)
+        }
+        val ordered = ArrayList<String>(expanded.size)
+        fun visit(parentKey: String?) {
+            val children = childrenByParent[parentKey].orEmpty()
+                .sortedBy { displayName(it).lowercase() }
+            for (child in children) {
+                ordered.add(child)
+                visit(child.lowercase())
+            }
+        }
+        visit(null)
+        return ordered
+    }
+
+    /**
      * Replaces prefix [oldFolder] with [newFolder] on [candidatePath] when matched.
      */
     fun replacePrefix(candidatePath: String, oldFolder: String, newFolder: String): String {

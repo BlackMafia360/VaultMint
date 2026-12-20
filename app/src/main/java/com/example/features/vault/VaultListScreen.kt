@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.HealthAndSafety
@@ -157,7 +158,8 @@ fun VaultListScreen(
     var showBatchFolderDialog by remember { mutableStateOf(false) }
     var showBatchStatusDialog by remember { mutableStateOf(false) }
     var showBatchLinkDialog by remember { mutableStateOf(false) }
-    var showPullItemsDialog by remember { mutableStateOf(false) }
+    var pullTargetFolder by remember { mutableStateOf<String?>(null) }
+    var createFolderParent by remember { mutableStateOf<String?>(null) }
     var folderActionTarget by remember { mutableStateOf<String?>(null) }
     var renameTargetFolder by remember { mutableStateOf<String?>(null) }
 
@@ -255,28 +257,33 @@ fun VaultListScreen(
     }
 
     if (showQuickCreateFolderDialog) {
+        val parentForCreate = createFolderParent ?: activeRealFolder
         QuickCreateFolderDialog(
-            parentFolder = activeRealFolder,
-            onDismiss = { showQuickCreateFolderDialog = false },
+            parentFolder = parentForCreate,
+            onDismiss = {
+                showQuickCreateFolderDialog = false
+                createFolderParent = null
+            },
             onCreate = { name ->
-                val fullPath = VaultFolderPath.join(activeRealFolder, name)
+                val fullPath = VaultFolderPath.join(parentForCreate, name)
                 onCreateFolder(fullPath)
                 showQuickCreateFolderDialog = false
+                createFolderParent = null
             }
         )
     }
 
-    if (showPullItemsDialog && activeRealFolder != null) {
-        val pullCandidates = remember(allItems, activeRealFolder) {
-            allItems.filter { !VaultFolderPath.isDirectMatch(it.folderName, activeRealFolder) }
+    pullTargetFolder?.let { targetFolder ->
+        val pullCandidates = remember(allItems, targetFolder) {
+            allItems.filter { !VaultFolderPath.isDirectMatch(it.folderName, targetFolder) }
         }
         PullItemsToFolderDialog(
-            targetFolderPath = activeRealFolder,
+            targetFolderPath = targetFolder,
             candidates = pullCandidates,
-            onDismiss = { showPullItemsDialog = false },
+            onDismiss = { pullTargetFolder = null },
             onConfirmMove = { pickedIds ->
-                showPullItemsDialog = false
-                onMoveItemsToFolder(pickedIds, activeRealFolder)
+                pullTargetFolder = null
+                onMoveItemsToFolder(pickedIds, targetFolder)
             }
         )
     }
@@ -300,39 +307,112 @@ fun VaultListScreen(
         AlertDialog(
             onDismissRequest = { folderActionTarget = null },
             icon = { Icon(Icons.Outlined.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-            title = { Text(label) },
+            title = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        VaultFolderPath.displayBreadcrumb(targetPath),
+                        "${VaultFolderPath.displayBreadcrumb(targetPath)} • $count ${if (count == 1) "item" else "items"}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Text(
-                        "$count ${if (count == 1) "item" else "items"} inside. Removing a folder never deletes your saved items.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Surface(
+                        onClick = {
+                            folderActionTarget = null
+                            pullTargetFolder = targetPath
+                        },
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("folder_action_add_existing")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Outlined.PlaylistAdd, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                            Text(
+                                "Add Existing Items Here",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            folderActionTarget = null
+                            onSelectFolder(targetPath)
+                        },
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Outlined.Folder, contentDescription = null)
+                            Text("Open Folder", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            folderActionTarget = null
+                            createFolderParent = targetPath
+                            showQuickCreateFolderDialog = true
+                        },
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Outlined.CreateNewFolder, contentDescription = null)
+                            Text("New Subfolder Inside", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            folderActionTarget = null
+                            renameTargetFolder = targetPath
+                        },
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Outlined.Edit, contentDescription = null)
+                            Text("Rename Folder", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
                         folderActionTarget = null
-                        renameTargetFolder = targetPath
+                        onDeleteFolder(targetPath)
                     }
-                ) { Text("Rename") }
+                ) { Text("Delete Folder", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                Row {
-                    TextButton(
-                        onClick = {
-                            folderActionTarget = null
-                            onDeleteFolder(targetPath)
-                        }
-                    ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-                    TextButton(onClick = { folderActionTarget = null }) { Text("Close") }
-                }
+                TextButton(onClick = { folderActionTarget = null }) { Text("Close") }
             }
         )
     }
@@ -668,7 +748,7 @@ fun VaultListScreen(
                             leadingIcon = { Icon(Icons.AutoMirrored.Outlined.PlaylistAdd, contentDescription = null) },
                             onClick = {
                                 showFolderHeaderMenu = false
-                                showPullItemsDialog = true
+                                pullTargetFolder = activeRealFolder
                             }
                         )
                         DropdownMenuItem(
@@ -676,6 +756,7 @@ fun VaultListScreen(
                             leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, contentDescription = null) },
                             onClick = {
                                 showFolderHeaderMenu = false
+                                createFolderParent = activeRealFolder
                                 showQuickCreateFolderDialog = true
                             }
                         )
@@ -791,7 +872,7 @@ fun VaultListScreen(
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
                         AssistChip(
-                            onClick = { showPullItemsDialog = true },
+                            onClick = { pullTargetFolder = activeRealFolder },
                             leadingIcon = {
                                 Icon(Icons.AutoMirrored.Outlined.PlaylistAdd, contentDescription = null, modifier = Modifier.size(16.dp))
                             },
@@ -801,7 +882,10 @@ fun VaultListScreen(
                     }
                     item {
                         AssistChip(
-                            onClick = { showQuickCreateFolderDialog = true },
+                            onClick = {
+                                createFolderParent = activeRealFolder
+                                showQuickCreateFolderDialog = true
+                            },
                             leadingIcon = {
                                 Icon(Icons.Outlined.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
                             },
@@ -972,7 +1056,7 @@ fun VaultListScreen(
                 } else if (activeRealFolder != null) {
                     Spacer(Modifier.height(14.dp))
                     FilledTonalButton(
-                        onClick = { showPullItemsDialog = true },
+                        onClick = { pullTargetFolder = activeRealFolder },
                         modifier = Modifier.testTag("vault_empty_add_existing_button")
                     ) {
                         Icon(Icons.AutoMirrored.Outlined.PlaylistAdd, contentDescription = null)
