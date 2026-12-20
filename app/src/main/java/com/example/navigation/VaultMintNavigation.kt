@@ -30,11 +30,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavDestination.Companion.hierarchy
@@ -48,22 +53,29 @@ import com.example.CsvImportDestination
 import com.example.SecurityRecommendationTarget
 import com.example.VaultMintContainer
 import com.example.VaultViewModel
+import com.example.core.biometric.BiometricCapability
 import com.example.core.security.VaultLockState
 import com.example.data.models.VaultCategory
+import com.example.data.models.VaultSecretPayload
 import com.example.features.audit.SecurityAuditScreen
 import com.example.features.authenticator.AuthenticatorScreen
 import com.example.features.authenticator.QrScannerScreen
+import com.example.features.authenticator.TotpEngine
 import com.example.features.autofill.LinkedAutofillScreen
 import com.example.features.dashboard.HomeDashboardScreen
 import com.example.features.generator.PasswordGeneratorScreen
 import com.example.features.lock.OnboardingSetupScreen
 import com.example.features.lock.VaultLockScreen
 import com.example.features.settings.SettingsScreen
+import com.example.features.vault.CookieParserHelper
+import com.example.features.vault.QuickCopyTarget
 import com.example.features.vault.TrashScreen
 import com.example.features.vault.VaultItemDetailScreen
 import com.example.features.vault.VaultItemEditorScreen
 import com.example.features.vault.VaultListScreen
 import com.example.ui.components.FlagSecureEffect
+import com.example.ui.components.MasterPasswordPromptDialog
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -85,7 +97,8 @@ data class ItemDetailRoute(val itemId: String)
 data class ItemEditorRoute(
     val itemId: String? = null,
     val initialCategoryName: String = VaultCategory.PASSWORD.name,
-    val preAuthenticated: Boolean = false
+    val preAuthenticated: Boolean = false,
+    val duplicateFromItemId: String? = null
 )
 
 @Serializable
@@ -189,7 +202,73 @@ private fun UnlockedVaultShell(
     viewModel: VaultViewModel
 ) {
     val shellSecurityPrefs by viewModel.securityPrefs.collectAsStateWithLifecycle()
+    val shellBiometricCapability by viewModel.biometricCapability.collectAsStateWithLifecycle()
     FlagSecureEffect(shellSecurityPrefs.screenshotProtectionEnabled)
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pendingQuickCopyAction by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    var quickCopyAuthError by remember { mutableStateOf<String?>(null) }
+
+    pendingQuickCopyAction?.let { (label, onAuthorized) ->
+        MasterPasswordPromptDialog(
+            title = "Verify Identity",
+            subtitle = "Authenticate to copy $label",
+            confirmLabel = "Copy",
+            errorMessage = quickCopyAuthError,
+            onDismiss = {
+                pendingQuickCopyAction = null
+                quickCopyAuthError = null
+            },
+            onConfirm = { entered ->
+                scope.launch {
+                    val lockoutMs = viewModel.getRemainingUnlockLockoutMillis()
+                    if (lockoutMs > 0L) {
+                        val secs = ((lockoutMs + 999L) / 1000L).coerceAtLeast(1L)
+                        quickCopyAuthError = "Too many failed attempts. Wait ${secs}s before retrying."
+                        return@launch
+                    }
+                    if (viewModel.verifyMasterPassword(entered)) {
+                        pendingQuickCopyAction = null
+                        quickCopyAuthError = null
+                        onAuthorized()
+                    } else {
+                        val nextLockoutMs = viewModel.getRemainingUnlockLockoutMillis()
+                        quickCopyAuthError = if (nextLockoutMs > 0L) {
+                            val secs = ((nextLockoutMs + 999L) / 1000L).coerceAtLeast(1L)
+                            "Incorrect Master Password. Wait ${secs}s before retrying."
+                        } else {
+                            "Incorrect Master Password."
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    fun executeSecretQuickCopy(label: String, action: () -> Unit) {
+        if (!shellSecurityPrefs.requireReauthOnReveal) {
+            action()
+            return
+        }
+        val activity = context as? FragmentActivity
+        if (shellSecurityPrefs.biometricEnabled && shellBiometricCapability == BiometricCapability.AVAILABLE && activity != null) {
+            container.biometricManager.showBiometricPrompt(
+                activity = activity,
+                title = "Verify Identity",
+                subtitle = "Authenticate to copy $label",
+                negativeButtonText = "Use Master Password",
+                onSuccess = { action() },
+                onError = {
+                    quickCopyAuthError = null
+                    pendingQuickCopyAction = label to action
+                }
+            )
+        } else {
+            quickCopyAuthError = null
+            pendingQuickCopyAction = label to action
+        }
+    }
 
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -355,23 +434,117 @@ private fun UnlockedVaultShell(
 
                     composable<VaultRoute> {
                         val filteredSummaries by viewModel.filteredSummaries.collectAsStateWithLifecycle()
+                        val allSummaries by viewModel.allSummaries.collectAsStateWithLifecycle()
+                        val vaultFolders by viewModel.vaultFolders.collectAsStateWithLifecycle()
+                        val folderCounts by viewModel.folderCounts.collectAsStateWithLifecycle()
+                        val linkedCategoriesByParentId by viewModel.linkedCategoriesByParentId.collectAsStateWithLifecycle()
                         val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
                         val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
+                        val selectedFolder by viewModel.selectedFolder.collectAsStateWithLifecycle()
+                        val selectedStatus by viewModel.selectedStatus.collectAsStateWithLifecycle()
+                        val linkedOnly by viewModel.linkedOnly.collectAsStateWithLifecycle()
                         val favoritesOnly by viewModel.favoritesOnly.collectAsStateWithLifecycle()
                         val trashSummaries by viewModel.trashSummaries.collectAsStateWithLifecycle()
                         val passwordHealth by viewModel.passwordHealth.collectAsStateWithLifecycle()
 
                         VaultListScreen(
                             items = filteredSummaries,
+                            allItems = allSummaries,
+                            folders = vaultFolders,
+                            folderCounts = folderCounts,
+                            linkedCategoriesByParentId = linkedCategoriesByParentId,
                             searchQuery = searchQuery,
                             selectedCategory = selectedCategory,
+                            selectedFolder = selectedFolder,
+                            selectedStatus = selectedStatus,
+                            linkedOnly = linkedOnly,
                             favoritesOnly = favoritesOnly,
                             trashCount = trashSummaries.size,
                             passwordHealth = passwordHealth,
                             onSearchChange = viewModel::setSearchQuery,
                             onSelectCategory = viewModel::setSelectedCategory,
+                            onSelectFolder = viewModel::setSelectedFolder,
+                            onSelectStatus = viewModel::setSelectedStatus,
+                            onToggleLinkedOnly = viewModel::setLinkedOnly,
                             onToggleFavoritesOnly = viewModel::setFavoritesOnly,
+                            onClearAllFilters = viewModel::clearVaultFilters,
                             onToggleItemFavorite = viewModel::toggleFavorite,
+                            onCreateFolder = viewModel::createVaultFolder,
+                            onRenameFolder = viewModel::renameVaultFolder,
+                            onDeleteFolder = viewModel::deleteVaultFolder,
+                            onMoveItemsToFolder = viewModel::moveItemsToFolder,
+                            onSetItemsStatus = viewModel::setItemsStatus,
+                            onLinkItemsToParent = { ids, parentId, syncFolder ->
+                                viewModel.linkItemsToParent(ids, parentId, syncFolder)
+                            },
+                            onQuickCopyItem = { item, target ->
+                                when (target) {
+                                    QuickCopyTarget.USERNAME_OR_EMAIL -> {
+                                        scope.launch {
+                                            val dec = viewModel.loadDecryptedItem(item.id)
+                                            val value = when (val p = dec?.payload) {
+                                                is VaultSecretPayload.PasswordAccount -> p.email.ifBlank { p.username }
+                                                is VaultSecretPayload.PersonalInfo -> p.email.ifBlank { p.phone }
+                                                else -> item.subtitle
+                                            }
+                                            if (value.isNotBlank()) {
+                                                viewModel.copySecret("Email/Username", value)
+                                            } else {
+                                                viewModel.showMessage("No email or username saved for ${item.title}.")
+                                            }
+                                        }
+                                    }
+                                    QuickCopyTarget.PASSWORD -> {
+                                        executeSecretQuickCopy("${item.title} Password") {
+                                            scope.launch {
+                                                val dec = viewModel.loadDecryptedItem(item.id)
+                                                val pw = (dec?.payload as? VaultSecretPayload.PasswordAccount)?.password.orEmpty()
+                                                if (pw.isNotBlank()) {
+                                                    viewModel.copySecret("Password", pw)
+                                                } else {
+                                                    viewModel.showMessage("No password saved for ${item.title}.")
+                                                }
+                                            }
+                                        }
+                                    }
+                                    QuickCopyTarget.LINKED_2FA -> {
+                                        val totp = viewModel.getLiveTotpForItem(item.id)
+                                        if (totp != null) {
+                                            val code = runCatching {
+                                                TotpEngine.generateCode(
+                                                    secretBase32 = totp.secretBase32,
+                                                    timeMillis = System.currentTimeMillis(),
+                                                    periodSeconds = totp.periodSeconds,
+                                                    digits = totp.digits,
+                                                    algorithm = totp.algorithm
+                                                ).code
+                                            }.getOrDefault("")
+                                            if (code.isNotBlank()) {
+                                                viewModel.copySecret("${totp.issuer.ifBlank { item.title }} 2FA Code", code)
+                                            } else {
+                                                viewModel.showMessage("Could not generate 2FA code for ${item.title}.")
+                                            }
+                                        } else {
+                                            viewModel.showMessage("No 2FA key linked to ${item.title}.")
+                                        }
+                                    }
+                                    QuickCopyTarget.COOKIE_HEADER -> {
+                                        executeSecretQuickCopy("${item.title} Cookie Header") {
+                                            scope.launch {
+                                                val dec = viewModel.loadDecryptedItem(item.id)
+                                                val raw = (dec?.payload as? VaultSecretPayload.CookieSession)?.cookiesData.orEmpty()
+                                                val parsed = CookieParserHelper.parse(raw)
+                                                val header = parsed.headerString.ifBlank { raw }
+                                                if (header.isNotBlank()) {
+                                                    viewModel.copySecret("Cookie Header", header)
+                                                } else {
+                                                    viewModel.showMessage("No cookie data saved for ${item.title}.")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            },
                             onDeleteItems = viewModel::deleteItems,
                             onOpenItem = { id -> navController.navigate(ItemDetailRoute(id)) },
                             onOpenTrash = { navController.navigate(TrashRoute) },
@@ -506,6 +679,8 @@ private fun UnlockedVaultShell(
                         val securityPrefs by viewModel.securityPrefs.collectAsStateWithLifecycle()
                         val biometricCapability by viewModel.biometricCapability.collectAsStateWithLifecycle()
                         val unlockEpoch by viewModel.unlockEpoch.collectAsStateWithLifecycle()
+                        val allSummaries by viewModel.allSummaries.collectAsStateWithLifecycle()
+                        val vaultFolders by viewModel.vaultFolders.collectAsStateWithLifecycle()
 
                         VaultItemDetailScreen(
                             itemId = args.itemId,
@@ -514,18 +689,32 @@ private fun UnlockedVaultShell(
                             biometricEnabled = securityPrefs.biometricEnabled,
                             biometricCapability = biometricCapability,
                             unlockEpoch = unlockEpoch,
+                            allItems = allSummaries,
+                            folders = vaultFolders,
                             loadItem = viewModel::loadDecryptedItem,
+                            loadLinkedChildren = viewModel::loadDecryptedChildrenForParent,
+                            findSuggestedBundleItems = viewModel::findSuggestedBundleItems,
+                            findRelatedEmailAccounts = viewModel::findRelatedEmailAccounts,
                             verifyMasterPassword = viewModel::verifyMasterPassword,
                             getRemainingLockoutMillis = viewModel::getRemainingUnlockLockoutMillis,
                             onToggleFavorite = viewModel::toggleFavorite,
                             onToggleRecoveryCodeUsed = viewModel::toggleRecoveryCodeUsed,
                             onRestoreHistoricalPassword = viewModel::restoreHistoricalPassword,
+                            onMoveItemToFolder = { id, folder -> viewModel.moveItemsToFolder(setOf(id), folder) },
+                            onSetItemStatus = { id, status -> viewModel.setItemsStatus(setOf(id), status) },
+                            onLinkItemsToParent = { childIds, parentId, syncFolder ->
+                                viewModel.linkItemsToParent(childIds, parentId, syncFolder)
+                            },
                             onShowMessage = viewModel::showMessage,
                             onCopySecret = viewModel::copySecret,
                             onBeginExternalFlow = viewModel::beginExternalSystemFlow,
                             onEdit = { id ->
                                 navController.navigate(ItemEditorRoute(itemId = id, preAuthenticated = true))
                             },
+                            onDuplicate = { id ->
+                                navController.navigate(ItemEditorRoute(duplicateFromItemId = id, preAuthenticated = true))
+                            },
+                            onOpenItem = { id -> navController.navigate(ItemDetailRoute(id)) },
                             onDelete = { id ->
                                 viewModel.deleteItem(id) {
                                     if (navController.currentBackStackEntry?.destination?.hasRoute<ItemDetailRoute>() == true) {
@@ -543,11 +732,18 @@ private fun UnlockedVaultShell(
                             VaultCategory.valueOf(args.initialCategoryName)
                         }.getOrDefault(VaultCategory.PASSWORD)
                         val authFolders by viewModel.authFolders.collectAsStateWithLifecycle()
+                        val vaultFolders by viewModel.vaultFolders.collectAsStateWithLifecycle()
+                        val allSummaries by viewModel.allSummaries.collectAsStateWithLifecycle()
+                        val parentCandidates = remember(allSummaries) {
+                            allSummaries.filter { it.category == VaultCategory.PASSWORD }
+                                .ifEmpty { allSummaries }
+                        }
                         val securityPrefs by viewModel.securityPrefs.collectAsStateWithLifecycle()
                         val biometricCapability by viewModel.biometricCapability.collectAsStateWithLifecycle()
 
                         VaultItemEditorScreen(
                             existingItemId = args.itemId,
+                            duplicateFromItemId = args.duplicateFromItemId,
                             initialCategory = initialCategory,
                             preAuthenticated = args.preAuthenticated,
                             requireReauthOnReveal = securityPrefs.requireReauthOnReveal,
@@ -557,6 +753,8 @@ private fun UnlockedVaultShell(
                             verifyMasterPassword = viewModel::verifyMasterPassword,
                             getRemainingLockoutMillis = viewModel::getRemainingUnlockLockoutMillis,
                             availableAuthFolders = authFolders,
+                            availableFolders = vaultFolders,
+                            allParentCandidates = parentCandidates,
                             findReusedPasswordServices = viewModel::findReusedPasswordServices,
                             onUserActivity = viewModel::recordActivity,
                             loadItem = viewModel::loadDecryptedItem,
@@ -565,6 +763,22 @@ private fun UnlockedVaultShell(
                                     id = id,
                                     payload = payload,
                                     isFavorite = fav,
+                                    onError = onError,
+                                    onDone = {
+                                        if (navController.currentBackStackEntry?.destination?.hasRoute<ItemEditorRoute>() == true) {
+                                            navController.popBackStack()
+                                        }
+                                    }
+                                )
+                            },
+                            onSaveWithOrg = { id, payload, fav, folder, status, parentId, onError ->
+                                viewModel.saveItemWithOrganization(
+                                    id = id,
+                                    payload = payload,
+                                    isFavorite = fav,
+                                    folderName = folder,
+                                    accountStatus = status,
+                                    linkedParentId = parentId,
                                     onError = onError,
                                     onDone = {
                                         if (navController.currentBackStackEntry?.destination?.hasRoute<ItemEditorRoute>() == true) {

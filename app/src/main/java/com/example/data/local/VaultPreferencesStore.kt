@@ -95,6 +95,7 @@ class VaultPreferencesStore(private val context: Context) {
         val LAST_RESTORE_TS = longPreferencesKey("last_restore_ts")
         val LAST_RESTORE_ITEM_COUNT = intPreferencesKey("last_restore_item_count")
         val CUSTOM_AUTH_FOLDERS = stringSetPreferencesKey("custom_auth_folders")
+        val CUSTOM_VAULT_FOLDERS = stringSetPreferencesKey("custom_vault_folders")
 
         val TRUSTED_BROWSER_CERTS = stringSetPreferencesKey("trusted_browser_certs")
         val LINKED_APP_BINDINGS_JSON = stringPreferencesKey("linked_app_bindings_json")
@@ -166,6 +167,10 @@ class VaultPreferencesStore(private val context: Context) {
 
     val customAuthFolders: Flow<Set<String>> = context.vaultDataStore.data.map { prefs ->
         prefs[Keys.CUSTOM_AUTH_FOLDERS].orEmpty()
+    }
+
+    val customVaultFolders: Flow<Set<String>> = context.vaultDataStore.data.map { prefs ->
+        prefs[Keys.CUSTOM_VAULT_FOLDERS].orEmpty()
     }
 
     val trustedBrowserCerts: Flow<Set<String>> = context.vaultDataStore.data.map { prefs ->
@@ -481,6 +486,46 @@ class VaultPreferencesStore(private val context: Context) {
         }
     }
 
+    suspend fun addCustomVaultFolder(folderName: String) {
+        val clean = folderName.trim()
+        if (clean.isBlank()) return
+        context.vaultDataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_VAULT_FOLDERS].orEmpty()
+            if (current.none { it.equals(clean, ignoreCase = true) }) {
+                prefs[Keys.CUSTOM_VAULT_FOLDERS] = current + clean
+            }
+        }
+    }
+
+    suspend fun removeCustomVaultFolder(folderName: String) {
+        val clean = folderName.trim()
+        if (clean.isBlank()) return
+        context.vaultDataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_VAULT_FOLDERS].orEmpty()
+            prefs[Keys.CUSTOM_VAULT_FOLDERS] = current.filterNot { it.equals(clean, ignoreCase = true) }.toSet()
+        }
+    }
+
+    suspend fun renameCustomVaultFolder(oldName: String, newName: String) {
+        val cleanOld = oldName.trim()
+        val cleanNew = newName.trim()
+        if (cleanOld.isBlank() || cleanNew.isBlank()) return
+        context.vaultDataStore.edit { prefs ->
+            val currentVault = prefs[Keys.CUSTOM_VAULT_FOLDERS].orEmpty()
+            val updatedVault = currentVault
+                .filterNot { it.equals(cleanOld, ignoreCase = true) || it.equals(cleanNew, ignoreCase = true) }
+                .toSet() + cleanNew
+            prefs[Keys.CUSTOM_VAULT_FOLDERS] = updatedVault
+
+            val currentAuth = prefs[Keys.CUSTOM_AUTH_FOLDERS].orEmpty()
+            if (currentAuth.any { it.equals(cleanOld, ignoreCase = true) }) {
+                prefs[Keys.CUSTOM_AUTH_FOLDERS] = currentAuth
+                    .filterNot { it.equals(cleanOld, ignoreCase = true) || it.equals(cleanNew, ignoreCase = true) }
+                    .toSet() + cleanNew
+            }
+        }
+    }
+
     suspend fun saveQuickPin(kdfParams: Argon2KdfParams, wrappedDek: EncryptedBlob) {
         context.vaultDataStore.edit { prefs ->
             prefs[Keys.PIN_ENABLED] = true
@@ -539,10 +584,14 @@ class VaultPreferencesStore(private val context: Context) {
     suspend fun getCustomAuthFoldersOnce(): Set<String> =
         context.vaultDataStore.data.first()[Keys.CUSTOM_AUTH_FOLDERS].orEmpty()
 
+    suspend fun getCustomVaultFoldersOnce(): Set<String> =
+        context.vaultDataStore.data.first()[Keys.CUSTOM_VAULT_FOLDERS].orEmpty()
+
     suspend fun restoreBackupMetadata(
         appBindings: Map<String, Set<String>>,
         webBindings: Map<String, Set<String>>,
         folders: Set<String>,
+        vaultFolders: Set<String> = emptySet(),
         replaceExisting: Boolean
     ) {
         context.vaultDataStore.edit { prefs ->
@@ -569,6 +618,10 @@ class VaultPreferencesStore(private val context: Context) {
             if (folders.isNotEmpty() || replaceExisting) {
                 val existingFolders = if (replaceExisting) emptySet() else prefs[Keys.CUSTOM_AUTH_FOLDERS].orEmpty()
                 prefs[Keys.CUSTOM_AUTH_FOLDERS] = (existingFolders + folders).filter { it.isNotBlank() }.toSet()
+            }
+            if (vaultFolders.isNotEmpty() || replaceExisting) {
+                val existingVaultFolders = if (replaceExisting) emptySet() else prefs[Keys.CUSTOM_VAULT_FOLDERS].orEmpty()
+                prefs[Keys.CUSTOM_VAULT_FOLDERS] = (existingVaultFolders + vaultFolders).filter { it.isNotBlank() }.toSet()
             }
         }
     }

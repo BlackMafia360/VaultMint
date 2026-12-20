@@ -33,7 +33,8 @@ interface VaultRepository {
     suspend fun createAutoBackupPackageBytes(
         linkedAppBindings: Map<String, Set<String>> = emptyMap(),
         linkedWebBindings: Map<String, Set<String>> = emptyMap(),
-        customAuthFolders: Set<String> = emptySet()
+        customAuthFolders: Set<String> = emptySet(),
+        customVaultFolders: Set<String> = emptySet()
     ): ByteArray?
 
     fun lockVault()
@@ -48,6 +49,36 @@ interface VaultRepository {
         payload: VaultSecretPayload,
         isFavorite: Boolean
     ): String
+
+    suspend fun saveItemWithOrganization(
+        id: String?,
+        payload: VaultSecretPayload,
+        isFavorite: Boolean,
+        folderName: String,
+        accountStatus: String,
+        linkedParentId: String?
+    ): String = saveItem(id, payload, isFavorite)
+
+    suspend fun moveItemsToFolder(
+        itemIds: Set<String>,
+        folderName: String
+    ): Int = 0
+
+    suspend fun renameVaultFolder(
+        oldName: String,
+        newName: String
+    ): Int = 0
+
+    suspend fun setItemsStatus(
+        itemIds: Set<String>,
+        accountStatus: String
+    ): Int = 0
+
+    suspend fun linkItemsToParent(
+        childIds: Set<String>,
+        parentId: String?,
+        syncFolderToParent: Boolean = true
+    ): Int = 0
 
     suspend fun moveAuthenticatorAccountsToFolder(
         accountIds: Set<String>,

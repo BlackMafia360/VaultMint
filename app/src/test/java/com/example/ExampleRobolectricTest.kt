@@ -255,7 +255,7 @@ class ExampleRobolectricTest {
         v1Helper.close()
 
         val roomDb = Room.databaseBuilder(context, VaultRoomDatabase::class.java, dbName)
-            .addMigrations(VaultRoomDatabase.MIGRATION_1_2)
+            .addMigrations(VaultRoomDatabase.MIGRATION_1_2, VaultRoomDatabase.MIGRATION_2_3)
             .allowMainThreadQueries()
             .build()
 

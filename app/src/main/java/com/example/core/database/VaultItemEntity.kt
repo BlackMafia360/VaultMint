@@ -15,7 +15,10 @@ data class VaultItemEntity(
     @ColumnInfo(name = "payload_nonce", typeAffinity = ColumnInfo.BLOB) val payloadNonce: ByteArray,
     @ColumnInfo(name = "created_at") val createdAt: Long,
     @ColumnInfo(name = "updated_at") val updatedAt: Long,
-    @ColumnInfo(name = "deleted_at") val deletedAt: Long? = null
+    @ColumnInfo(name = "deleted_at") val deletedAt: Long? = null,
+    @ColumnInfo(name = "folder_name", defaultValue = "") val folderName: String = "",
+    @ColumnInfo(name = "account_status", defaultValue = "") val accountStatus: String = "",
+    @ColumnInfo(name = "linked_parent_id") val linkedParentId: String? = null
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -29,7 +32,10 @@ data class VaultItemEntity(
             payloadNonce.contentEquals(other.payloadNonce) &&
             createdAt == other.createdAt &&
             updatedAt == other.updatedAt &&
-            deletedAt == other.deletedAt
+            deletedAt == other.deletedAt &&
+            folderName == other.folderName &&
+            accountStatus == other.accountStatus &&
+            linkedParentId == other.linkedParentId
     }
 
     override fun hashCode(): Int {
@@ -43,6 +49,9 @@ data class VaultItemEntity(
         result = 31 * result + createdAt.hashCode()
         result = 31 * result + updatedAt.hashCode()
         result = 31 * result + (deletedAt?.hashCode() ?: 0)
+        result = 31 * result + folderName.hashCode()
+        result = 31 * result + accountStatus.hashCode()
+        result = 31 * result + (linkedParentId?.hashCode() ?: 0)
         return result
     }
 }

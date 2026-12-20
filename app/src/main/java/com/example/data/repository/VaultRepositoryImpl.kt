@@ -142,7 +142,10 @@ class VaultRepositoryImpl(
                     isFavorite = item.isFavorite,
                     createdAt = item.createdAt,
                     updatedAt = item.updatedAt,
-                    explicitDek = dek
+                    explicitDek = dek,
+                    folderName = item.folderName,
+                    accountStatus = item.accountStatus,
+                    linkedParentId = item.linkedParentId
                 )
             }
 
@@ -243,6 +246,9 @@ class VaultRepositoryImpl(
                     preferencesStore.resetFailedUnlockState()
                 }
                 sessionManager.openSession(dek, dbKey)
+                withContext(Dispatchers.IO) {
+                    activeDatabase?.let { syncLegacyAuthenticatorFoldersInternal(it) }
+                }
                 true
             } catch (_: Exception) {
                 withContext(Dispatchers.IO) {
@@ -365,6 +371,7 @@ class VaultRepositoryImpl(
                 purgeExpiredTrashInternal(db)
             }
             sessionManager.openSession(dek, dbKey)
+            activeDatabase?.let { syncLegacyAuthenticatorFoldersInternal(it) }
             true
         } catch (_: Exception) {
             closeDatabaseLocked()
@@ -431,6 +438,9 @@ class VaultRepositoryImpl(
                 preferencesStore.resetFailedUnlockState()
             }
             sessionManager.openSession(dek, dbKey)
+            withContext(Dispatchers.IO) {
+                activeDatabase?.let { syncLegacyAuthenticatorFoldersInternal(it) }
+            }
             true
         } catch (_: Exception) {
             withContext(Dispatchers.IO) {
@@ -496,7 +506,8 @@ class VaultRepositoryImpl(
     override suspend fun createAutoBackupPackageBytes(
         linkedAppBindings: Map<String, Set<String>>,
         linkedWebBindings: Map<String, Set<String>>,
-        customAuthFolders: Set<String>
+        customAuthFolders: Set<String>,
+        customVaultFolders: Set<String>
     ): ByteArray? = withContext(Dispatchers.Default) {
         if (!sessionManager.isUnlocked()) return@withContext null
         val meta = withContext(Dispatchers.IO) { preferencesStore.getCryptoMetadata() }
@@ -514,7 +525,8 @@ class VaultRepositoryImpl(
                 kdfParams = backupParams,
                 linkedAppBindings = linkedAppBindings,
                 linkedWebBindings = linkedWebBindings,
-                customAuthFolders = customAuthFolders
+                customAuthFolders = customAuthFolders,
+                customVaultFolders = customVaultFolders
             )
         } catch (_: Exception) {
             null
@@ -567,7 +579,10 @@ class VaultRepositoryImpl(
                                 subtitle = entity.subtitleIndex,
                                 isFavorite = entity.isFavorite,
                                 createdAt = entity.createdAt,
-                                updatedAt = entity.updatedAt
+                                updatedAt = entity.updatedAt,
+                                folderName = entity.folderName,
+                                accountStatus = entity.accountStatus,
+                                linkedParentId = entity.linkedParentId
                             )
                         }
                     }
@@ -607,7 +622,10 @@ class VaultRepositoryImpl(
                                 isFavorite = entity.isFavorite,
                                 createdAt = entity.createdAt,
                                 updatedAt = entity.updatedAt,
-                                deletedAt = entity.deletedAt
+                                deletedAt = entity.deletedAt,
+                                folderName = entity.folderName,
+                                accountStatus = entity.accountStatus,
+                                linkedParentId = entity.linkedParentId
                             )
                         }
                     }
@@ -712,15 +730,225 @@ class VaultRepositoryImpl(
                 payload
             }
 
+            val resolvedFolder = when {
+                payload is VaultSecretPayload.AuthenticatorAccount -> payload.folderName.trim()
+                else -> existingEntity?.folderName.orEmpty()
+            }
             val entity = encryptToEntity(
                 id = itemId,
                 payload = normalizedPayload,
                 isFavorite = isFavorite,
                 createdAt = existingCreatedAt,
-                updatedAt = now
+                updatedAt = now,
+                folderName = resolvedFolder,
+                accountStatus = existingEntity?.accountStatus.orEmpty(),
+                linkedParentId = existingEntity?.linkedParentId
             )
             db.vaultItemDao().upsert(entity)
             itemId
+        }
+    }
+
+    override suspend fun saveItemWithOrganization(
+        id: String?,
+        payload: VaultSecretPayload,
+        isFavorite: Boolean,
+        folderName: String,
+        accountStatus: String,
+        linkedParentId: String?
+    ): String = withContext(Dispatchers.IO) {
+        val cleanFolder = folderName.trim()
+        val cleanStatus = accountStatus.trim().uppercase()
+        val cleanParent = linkedParentId?.takeIf { it.isNotBlank() && it != id }
+        val syncedPayload = if (payload is VaultSecretPayload.AuthenticatorAccount) {
+            payload.copy(folderName = cleanFolder)
+        } else {
+            payload
+        }
+        val savedId = saveItem(id, syncedPayload, isFavorite)
+        dbMutex.withLock {
+            val db = activeDatabase ?: return@withLock
+            val now = wallTimeProvider()
+            db.vaultItemDao().updateFolderByIds(listOf(savedId), cleanFolder, now)
+            db.vaultItemDao().updateStatusByIds(listOf(savedId), cleanStatus, now)
+            db.vaultItemDao().updateLinkedParentByIds(listOf(savedId), cleanParent, now)
+        }
+        savedId
+    }
+
+    override suspend fun moveItemsToFolder(
+        itemIds: Set<String>,
+        folderName: String
+    ): Int = withContext(Dispatchers.IO) {
+        if (itemIds.isEmpty()) return@withContext 0
+        dbMutex.withLock {
+            val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
+            val cleanFolder = folderName.trim()
+            val now = wallTimeProvider()
+            val dao = db.vaultItemDao()
+            val idsList = itemIds.toList()
+            val updatedAuthEntities = ArrayList<VaultItemEntity>()
+
+            for (id in idsList) {
+                val existing = dao.getById(id) ?: continue
+                if (existing.deletedAt != null) continue
+                if (existing.category == VaultCategory.AUTHENTICATOR.name) {
+                    val decrypted = runCatching { decryptEntity(existing) }.getOrNull() ?: continue
+                    val authPayload = decrypted.payload as? VaultSecretPayload.AuthenticatorAccount ?: continue
+                    updatedAuthEntities.add(
+                        encryptToEntity(
+                            id = existing.id,
+                            payload = authPayload.copy(folderName = cleanFolder),
+                            isFavorite = existing.isFavorite,
+                            createdAt = existing.createdAt,
+                            updatedAt = now,
+                            folderName = cleanFolder,
+                            accountStatus = existing.accountStatus,
+                            linkedParentId = existing.linkedParentId
+                        )
+                    )
+                }
+            }
+
+            db.withTransaction {
+                idsList.chunked(500).forEach { batch ->
+                    dao.updateFolderByIds(batch, cleanFolder, now)
+                }
+                if (updatedAuthEntities.isNotEmpty()) {
+                    dao.upsertAll(updatedAuthEntities)
+                }
+            }
+            idsList.size
+        }
+    }
+
+    override suspend fun renameVaultFolder(
+        oldName: String,
+        newName: String
+    ): Int = withContext(Dispatchers.IO) {
+        val cleanOld = oldName.trim()
+        val cleanNew = newName.trim()
+        if (cleanOld.isEmpty() || cleanNew.isEmpty()) return@withContext 0
+        dbMutex.withLock {
+            val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
+            val now = wallTimeProvider()
+            val dao = db.vaultItemDao()
+            val authEntities = dao.getByCategoryOnce(VaultCategory.AUTHENTICATOR.name)
+            val updatedAuthEntities = ArrayList<VaultItemEntity>()
+            for (existing in authEntities) {
+                val decrypted = runCatching { decryptEntity(existing) }.getOrNull() ?: continue
+                val authPayload = decrypted.payload as? VaultSecretPayload.AuthenticatorAccount ?: continue
+                if (authPayload.folderName.trim().equals(cleanOld, ignoreCase = true) ||
+                    existing.folderName.trim().equals(cleanOld, ignoreCase = true)
+                ) {
+                    updatedAuthEntities.add(
+                        encryptToEntity(
+                            id = existing.id,
+                            payload = authPayload.copy(folderName = cleanNew),
+                            isFavorite = existing.isFavorite,
+                            createdAt = existing.createdAt,
+                            updatedAt = now,
+                            folderName = cleanNew,
+                            accountStatus = existing.accountStatus,
+                            linkedParentId = existing.linkedParentId
+                        )
+                    )
+                }
+            }
+            var count = 0
+            db.withTransaction {
+                count = dao.renameFolder(cleanOld, cleanNew, now)
+                if (updatedAuthEntities.isNotEmpty()) {
+                    dao.upsertAll(updatedAuthEntities)
+                }
+            }
+            count
+        }
+    }
+
+    override suspend fun setItemsStatus(
+        itemIds: Set<String>,
+        accountStatus: String
+    ): Int = withContext(Dispatchers.IO) {
+        if (itemIds.isEmpty()) return@withContext 0
+        dbMutex.withLock {
+            val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
+            val now = wallTimeProvider()
+            val cleanStatus = accountStatus.trim().uppercase()
+            val idsList = itemIds.toList()
+            db.withTransaction {
+                idsList.chunked(500).forEach { batch ->
+                    db.vaultItemDao().updateStatusByIds(batch, cleanStatus, now)
+                }
+            }
+            idsList.size
+        }
+    }
+
+    override suspend fun linkItemsToParent(
+        childIds: Set<String>,
+        parentId: String?,
+        syncFolderToParent: Boolean
+    ): Int = withContext(Dispatchers.IO) {
+        if (childIds.isEmpty()) return@withContext 0
+        dbMutex.withLock {
+            val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
+            val dao = db.vaultItemDao()
+            val now = wallTimeProvider()
+            val targetParent = parentId?.takeIf { it.isNotBlank() }?.let { pid ->
+                val parentEntity = dao.getById(pid)
+                if (parentEntity == null || parentEntity.deletedAt != null) {
+                    throw IllegalArgumentException("Selected parent account no longer exists.")
+                }
+                parentEntity
+            }
+            val cleanChildIds = childIds.filter { it != targetParent?.id }
+            if (cleanChildIds.isEmpty()) return@withContext 0
+
+            db.withTransaction {
+                cleanChildIds.chunked(500).forEach { batch ->
+                    dao.updateLinkedParentByIds(batch, targetParent?.id, now)
+                }
+                if (targetParent != null) {
+                    // Prevent circular chaining where parent was previously linked to one of its new children
+                    if (targetParent.linkedParentId != null && cleanChildIds.contains(targetParent.linkedParentId)) {
+                        dao.updateLinkedParentByIds(listOf(targetParent.id), null, now)
+                    }
+                    if (syncFolderToParent && targetParent.folderName.isNotBlank()) {
+                        cleanChildIds.chunked(500).forEach { batch ->
+                            dao.updateFolderByIds(batch, targetParent.folderName, now)
+                        }
+                    }
+                }
+            }
+
+            if (syncFolderToParent && targetParent != null && targetParent.folderName.isNotBlank()) {
+                val updatedAuth = ArrayList<VaultItemEntity>()
+                for (cid in cleanChildIds) {
+                    val existing = dao.getById(cid) ?: continue
+                    if (existing.category != VaultCategory.AUTHENTICATOR.name) continue
+                    val decrypted = runCatching { decryptEntity(existing) }.getOrNull() ?: continue
+                    val authPayload = decrypted.payload as? VaultSecretPayload.AuthenticatorAccount ?: continue
+                    if (authPayload.folderName != targetParent.folderName) {
+                        updatedAuth.add(
+                            encryptToEntity(
+                                id = existing.id,
+                                payload = authPayload.copy(folderName = targetParent.folderName),
+                                isFavorite = existing.isFavorite,
+                                createdAt = existing.createdAt,
+                                updatedAt = now,
+                                folderName = targetParent.folderName,
+                                accountStatus = existing.accountStatus,
+                                linkedParentId = targetParent.id
+                            )
+                        )
+                    }
+                }
+                if (updatedAuth.isNotEmpty()) {
+                    dao.upsertAll(updatedAuth)
+                }
+            }
+            cleanChildIds.size
         }
     }
 
@@ -732,7 +960,7 @@ class VaultRepositoryImpl(
         dbMutex.withLock {
             val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
             val cleanFolder = folderName.trim()
-            val now = System.currentTimeMillis()
+            val now = wallTimeProvider()
             val dao = db.vaultItemDao()
             val updatedEntities = ArrayList<VaultItemEntity>(accountIds.size)
 
@@ -746,7 +974,10 @@ class VaultRepositoryImpl(
                     payload = authPayload.copy(folderName = cleanFolder),
                     isFavorite = existing.isFavorite,
                     createdAt = existing.createdAt,
-                    updatedAt = now
+                    updatedAt = now,
+                    folderName = cleanFolder,
+                    accountStatus = existing.accountStatus,
+                    linkedParentId = existing.linkedParentId
                 )
                 updatedEntities.add(updatedEntity)
             }
@@ -814,7 +1045,11 @@ class VaultRepositoryImpl(
     override suspend fun permanentlyDeleteItem(id: String) = withContext(Dispatchers.IO) {
         dbMutex.withLock {
             val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
-            db.vaultItemDao().deleteById(id)
+            val now = wallTimeProvider()
+            db.withTransaction {
+                db.vaultItemDao().clearLinkedParentReferences(listOf(id), now)
+                db.vaultItemDao().deleteById(id)
+            }
         }
     }
 
@@ -823,8 +1058,10 @@ class VaultRepositoryImpl(
         dbMutex.withLock {
             val db = activeDatabase ?: throw IllegalStateException("Vault is locked")
             val cleanIds = ids.toList()
+            val now = wallTimeProvider()
             db.withTransaction {
                 cleanIds.chunked(500).forEach { batch ->
+                    db.vaultItemDao().clearLinkedParentReferences(batch, now)
                     db.vaultItemDao().deleteByIds(batch)
                 }
             }
@@ -863,7 +1100,10 @@ class VaultRepositoryImpl(
                     payload = item.payload,
                     isFavorite = item.isFavorite,
                     createdAt = item.createdAt,
-                    updatedAt = item.updatedAt
+                    updatedAt = item.updatedAt,
+                    folderName = item.folderName,
+                    accountStatus = item.accountStatus,
+                    linkedParentId = item.linkedParentId
                 )
             }
             db.withTransaction {
@@ -903,7 +1143,10 @@ class VaultRepositoryImpl(
                                 payload = incoming.payload,
                                 isFavorite = incoming.isFavorite || matchedById.isFavorite,
                                 createdAt = minOf(matchedById.createdAt, incoming.createdAt),
-                                updatedAt = incoming.updatedAt
+                                updatedAt = incoming.updatedAt,
+                                folderName = incoming.folderName.ifBlank { matchedById.folderName },
+                                accountStatus = incoming.accountStatus.ifBlank { matchedById.accountStatus },
+                                linkedParentId = incoming.linkedParentId ?: matchedById.linkedParentId
                             )
                         )
                         knownFingerprints.add(itemFingerprint(incoming))
@@ -931,7 +1174,10 @@ class VaultRepositoryImpl(
                         payload = incoming.payload,
                         isFavorite = incoming.isFavorite,
                         createdAt = incoming.createdAt,
-                        updatedAt = incoming.updatedAt
+                        updatedAt = incoming.updatedAt,
+                        folderName = incoming.folderName,
+                        accountStatus = incoming.accountStatus,
+                        linkedParentId = incoming.linkedParentId
                     )
                 )
                 addedCount++
@@ -990,10 +1236,16 @@ class VaultRepositoryImpl(
         isFavorite: Boolean,
         createdAt: Long,
         updatedAt: Long,
-        explicitDek: ByteArray? = null
+        explicitDek: ByteArray? = null,
+        folderName: String = "",
+        accountStatus: String = "",
+        linkedParentId: String? = null
     ): VaultItemEntity {
         val category = payload.category()
         val (title, subtitle) = payload.nonSecretDisplayMetadata()
+        val effectiveFolder = folderName.trim().ifBlank {
+            if (payload is VaultSecretPayload.AuthenticatorAccount) payload.folderName.trim() else ""
+        }
         val aad = "$id:${category.name}".toByteArray(StandardCharsets.UTF_8)
         val plaintext = json.encodeToString(payload).toByteArray(StandardCharsets.UTF_8)
         val blob = try {
@@ -1017,7 +1269,10 @@ class VaultRepositoryImpl(
             encryptedPayload = Base64.decode(blob.ciphertextBase64),
             payloadNonce = Base64.decode(blob.nonceBase64),
             createdAt = createdAt,
-            updatedAt = updatedAt
+            updatedAt = updatedAt,
+            folderName = effectiveFolder,
+            accountStatus = accountStatus.trim().uppercase(),
+            linkedParentId = linkedParentId?.takeIf { it.isNotBlank() && it != id }
         )
     }
 
@@ -1035,6 +1290,9 @@ class VaultRepositoryImpl(
             val payload = json.decodeFromString<VaultSecretPayload>(
                 String(plaintext, StandardCharsets.UTF_8)
             )
+            val effectiveFolder = entity.folderName.trim().ifBlank {
+                if (payload is VaultSecretPayload.AuthenticatorAccount) payload.folderName.trim() else ""
+            }
             DecryptedVaultItem(
                 id = entity.id,
                 category = category,
@@ -1043,10 +1301,31 @@ class VaultRepositoryImpl(
                 isFavorite = entity.isFavorite,
                 createdAt = entity.createdAt,
                 updatedAt = entity.updatedAt,
-                payload = payload
+                payload = payload,
+                folderName = effectiveFolder,
+                accountStatus = entity.accountStatus,
+                linkedParentId = entity.linkedParentId
             )
         } finally {
             VaultCryptoEngine.zeroize(plaintext)
+        }
+    }
+
+    private suspend fun syncLegacyAuthenticatorFoldersInternal(db: VaultRoomDatabase) {
+        if (!sessionManager.isUnlocked()) return
+        runCatching {
+            val dao = db.vaultItemDao()
+            val authRows = dao.getByCategoryOnce(VaultCategory.AUTHENTICATOR.name)
+            val now = wallTimeProvider()
+            for (row in authRows) {
+                if (row.folderName.isNotBlank()) continue
+                val decrypted = runCatching { decryptEntity(row) }.getOrNull() ?: continue
+                val payloadFolder = (decrypted.payload as? VaultSecretPayload.AuthenticatorAccount)
+                    ?.folderName?.trim().orEmpty()
+                if (payloadFolder.isNotEmpty()) {
+                    dao.updateFolderByIds(listOf(row.id), payloadFolder, row.updatedAt.coerceAtLeast(now - 1000L))
+                }
+            }
         }
     }
 

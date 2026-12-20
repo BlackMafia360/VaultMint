@@ -11,7 +11,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 
 @Database(
     entities = [VaultItemEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class VaultRoomDatabase : RoomDatabase() {
@@ -23,6 +23,14 @@ abstract class VaultRoomDatabase : RoomDatabase() {
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE vault_items ADD COLUMN deleted_at INTEGER DEFAULT NULL")
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE vault_items ADD COLUMN folder_name TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE vault_items ADD COLUMN account_status TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE vault_items ADD COLUMN linked_parent_id TEXT DEFAULT NULL")
             }
         }
 
@@ -55,7 +63,7 @@ abstract class VaultRoomDatabase : RoomDatabase() {
                 DATABASE_NAME
             )
                 .openHelperFactory(factory)
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
         }
     }

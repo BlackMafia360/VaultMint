@@ -20,7 +20,10 @@ data class BackupItemRecord(
     val isFavorite: Boolean,
     val createdAt: Long,
     val updatedAt: Long,
-    val payload: VaultSecretPayload
+    val payload: VaultSecretPayload,
+    val folderName: String = "",
+    val accountStatus: String = "",
+    val linkedParentId: String? = null
 )
 
 @Serializable
@@ -28,7 +31,8 @@ data class VaultBackupPayload(
     val items: List<BackupItemRecord>,
     val linkedAppBindings: Map<String, Set<String>> = emptyMap(),
     val linkedWebBindings: Map<String, Set<String>> = emptyMap(),
-    val customAuthFolders: Set<String> = emptySet()
+    val customAuthFolders: Set<String> = emptySet(),
+    val customVaultFolders: Set<String> = emptySet()
 )
 
 @Serializable
@@ -53,7 +57,8 @@ data class ParsedBackupPreview(
     val items: List<DecryptedVaultItem>,
     val linkedAppBindings: Map<String, Set<String>> = emptyMap(),
     val linkedWebBindings: Map<String, Set<String>> = emptyMap(),
-    val customAuthFolders: Set<String> = emptySet()
+    val customAuthFolders: Set<String> = emptySet(),
+    val customVaultFolders: Set<String> = emptySet()
 )
 
 object BackupPackageManager {
@@ -70,7 +75,8 @@ object BackupPackageManager {
         kdfIterations: Int = Argon2KdfParams.DEFAULT_ITERATIONS,
         linkedAppBindings: Map<String, Set<String>> = emptyMap(),
         linkedWebBindings: Map<String, Set<String>> = emptyMap(),
-        customAuthFolders: Set<String> = emptySet()
+        customAuthFolders: Set<String> = emptySet(),
+        customVaultFolders: Set<String> = emptySet()
     ): ByteArray {
         val kdfParams = VaultCryptoEngine.createKdfParams(
             memoryKb = kdfMemoryKb,
@@ -84,7 +90,8 @@ object BackupPackageManager {
                 kdfParams = kdfParams,
                 linkedAppBindings = linkedAppBindings,
                 linkedWebBindings = linkedWebBindings,
-                customAuthFolders = customAuthFolders
+                customAuthFolders = customAuthFolders,
+                customVaultFolders = customVaultFolders
             )
         } finally {
             VaultCryptoEngine.zeroize(key)
@@ -97,7 +104,8 @@ object BackupPackageManager {
         kdfParams: Argon2KdfParams,
         linkedAppBindings: Map<String, Set<String>> = emptyMap(),
         linkedWebBindings: Map<String, Set<String>> = emptyMap(),
-        customAuthFolders: Set<String> = emptySet()
+        customAuthFolders: Set<String> = emptySet(),
+        customVaultFolders: Set<String> = emptySet()
     ): ByteArray {
         kdfParams.validate()
         val backupId = UUID.randomUUID().toString()
@@ -109,7 +117,10 @@ object BackupPackageManager {
                 isFavorite = item.isFavorite,
                 createdAt = item.createdAt,
                 updatedAt = item.updatedAt,
-                payload = item.payload
+                payload = item.payload,
+                folderName = item.folderName,
+                accountStatus = item.accountStatus,
+                linkedParentId = item.linkedParentId
             )
         }
         val payloadBytes = json.encodeToString(
@@ -117,7 +128,8 @@ object BackupPackageManager {
                 items = records,
                 linkedAppBindings = linkedAppBindings,
                 linkedWebBindings = linkedWebBindings,
-                customAuthFolders = customAuthFolders
+                customAuthFolders = customAuthFolders,
+                customVaultFolders = customVaultFolders
             )
         ).toByteArray(StandardCharsets.UTF_8)
 
@@ -196,7 +208,10 @@ object BackupPackageManager {
                     isFavorite = rec.isFavorite,
                     createdAt = rec.createdAt,
                     updatedAt = rec.updatedAt,
-                    payload = rec.payload
+                    payload = rec.payload,
+                    folderName = rec.folderName,
+                    accountStatus = rec.accountStatus,
+                    linkedParentId = rec.linkedParentId
                 )
             }
             ParsedBackupPreview(
@@ -205,7 +220,8 @@ object BackupPackageManager {
                 items = decryptedItems,
                 linkedAppBindings = payload.linkedAppBindings,
                 linkedWebBindings = payload.linkedWebBindings,
-                customAuthFolders = payload.customAuthFolders
+                customAuthFolders = payload.customAuthFolders,
+                customVaultFolders = payload.customVaultFolders
             )
         } finally {
             VaultCryptoEngine.zeroize(plaintext, key)

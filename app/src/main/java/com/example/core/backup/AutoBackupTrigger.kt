@@ -16,11 +16,13 @@ object AutoBackupTrigger {
         val appBindings = prefs.getLinkedAppBindings()
         val webBindings = prefs.getLinkedWebBindings()
         val folders = prefs.getCustomAuthFoldersOnce()
+        val vaultFolders = prefs.getCustomVaultFoldersOnce()
 
         val bytes = app.container.vaultRepository.createAutoBackupPackageBytes(
             linkedAppBindings = appBindings,
             linkedWebBindings = webBindings,
-            customAuthFolders = folders
+            customAuthFolders = folders,
+            customVaultFolders = vaultFolders
         ) ?: return
 
         app.container.driveBackupClient.stagePendingEncryptedBackup(bytes)

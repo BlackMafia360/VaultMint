@@ -19,6 +19,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Cookie
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Label
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -56,12 +59,14 @@ import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import com.example.VaultMintContainer
 import com.example.core.biometric.BiometricCapability
+import com.example.data.models.AccountStatus
 import com.example.data.models.CustomFieldEntry
 import com.example.data.models.DecryptedVaultItem
 import com.example.data.models.PasswordHistoryEntry
 import com.example.data.models.RecoveryCodeEntry
 import com.example.data.models.TotpAlgorithm
 import com.example.data.models.VaultCategory
+import com.example.data.models.VaultItemSummary
 import com.example.data.models.VaultSecretPayload
 import com.example.features.authenticator.Base32Codec
 import com.example.features.generator.PasswordGenerator
@@ -88,17 +93,27 @@ fun VaultItemEditorScreen(
     onUserActivity: () -> Unit = {},
     loadItem: suspend (String) -> DecryptedVaultItem?,
     onSave: (String?, VaultSecretPayload, Boolean, (String) -> Unit) -> Unit,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    duplicateFromItemId: String? = null,
+    availableFolders: List<String> = emptyList(),
+    allParentCandidates: List<VaultItemSummary> = emptyList(),
+    onSaveWithOrg: ((String?, VaultSecretPayload, Boolean, String, AccountStatus, String?, (String) -> Unit) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
+    val isDuplicateMode = existingItemId == null && !duplicateFromItemId.isNullOrBlank()
+    val sourceLoadId = existingItemId ?: duplicateFromItemId
     var category by remember { mutableStateOf(initialCategory) }
     var isFavorite by remember { mutableStateOf(false) }
+    var folderName by remember { mutableStateOf("") }
+    var accountStatus by remember { mutableStateOf(AccountStatus.NONE) }
+    var linkedParentId by remember { mutableStateOf<String?>(null) }
+    var showPickParentDialog by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    var isLoaded by remember(existingItemId) { mutableStateOf(existingItemId == null) }
-    var isAuthorizedToView by remember(existingItemId, preAuthenticated) {
-        mutableStateOf(existingItemId == null || preAuthenticated || !requireReauthOnReveal)
+    var isLoaded by remember(existingItemId, duplicateFromItemId) { mutableStateOf(sourceLoadId == null) }
+    var isAuthorizedToView by remember(existingItemId, duplicateFromItemId, preAuthenticated) {
+        mutableStateOf(sourceLoadId == null || preAuthenticated || !requireReauthOnReveal)
     }
     var showEditAuthPrompt by remember { mutableStateOf(false) }
     var editAuthError by remember { mutableStateOf<String?>(null) }
@@ -113,6 +128,7 @@ fun VaultItemEditorScreen(
     var f6 by remember { mutableStateOf("") } // notes / endpoint / additionalInfo / cvv
     var f7 by remember { mutableStateOf("General") } // category label / authenticator folder / pin
     var f8 by remember { mutableStateOf("") } // billingZip
+    var cardNotes by remember { mutableStateOf("") }
     var totpAlgorithm by remember { mutableStateOf(TotpAlgorithm.SHA1) }
     var totpDigits by remember { mutableStateOf(6) }
     var totpPeriod by remember { mutableStateOf(30) }
@@ -168,12 +184,17 @@ fun VaultItemEditorScreen(
         }
     }
 
-    LaunchedEffect(existingItemId) {
-        if (existingItemId != null) {
-            val loaded = loadItem(existingItemId)
+    LaunchedEffect(existingItemId, duplicateFromItemId) {
+        val targetId = existingItemId ?: duplicateFromItemId
+        if (targetId != null) {
+            val duplicating = existingItemId == null && !duplicateFromItemId.isNullOrBlank()
+            val loaded = loadItem(targetId)
             if (loaded != null) {
                 category = loaded.category
-                isFavorite = loaded.isFavorite
+                isFavorite = if (duplicating) false else loaded.isFavorite
+                folderName = loaded.folderName
+                accountStatus = AccountStatus.fromKey(loaded.accountStatus)
+                linkedParentId = loaded.linkedParentId
                 val sensitiveDocType = loaded.category == VaultCategory.RECOVERY_CODES ||
                     loaded.category == VaultCategory.SECURE_NOTE
                 if (!preAuthenticated && (requireReauthOnReveal || sensitiveDocType)) {
@@ -184,63 +205,103 @@ fun VaultItemEditorScreen(
                 }
                 when (val p = loaded.payload) {
                     is VaultSecretPayload.PasswordAccount -> {
-                        f1 = p.serviceName; f2 = p.username; f3 = p.email; f4 = p.password
-                        f5 = p.websiteUrl; f6 = p.notes; f7 = p.categoryLabel
-                        existingPasswordUpdatedAt = p.passwordUpdatedAt
-                        existingPasswordHistory = p.passwordHistory
-                        customFields = p.customFields
+                        f1 = p.serviceName
+                        f2 = if (duplicating) "" else p.username
+                        f3 = if (duplicating) "" else p.email
+                        f4 = if (duplicating) "" else p.password
+                        f5 = p.websiteUrl
+                        f6 = if (duplicating) "" else p.notes
+                        f7 = p.categoryLabel
+                        existingPasswordUpdatedAt = if (duplicating) 0L else p.passwordUpdatedAt
+                        existingPasswordHistory = if (duplicating) emptyList() else p.passwordHistory
+                        customFields = if (duplicating) p.customFields.map { it.copy(value = "") } else p.customFields
                     }
                     is VaultSecretPayload.AuthenticatorAccount -> {
-                        f1 = p.issuer; f2 = p.accountName; f3 = p.secretBase32
-                        f7 = p.folderName
+                        f1 = p.issuer
+                        f2 = if (duplicating) "" else p.accountName
+                        f3 = if (duplicating) "" else p.secretBase32
+                        val resolvedFolder = p.folderName.ifBlank { loaded.folderName }
+                        f7 = resolvedFolder
+                        folderName = resolvedFolder
                         totpAlgorithm = p.algorithm; totpDigits = p.digits; totpPeriod = p.periodSeconds
                     }
                     is VaultSecretPayload.PasskeyCredential -> {
-                        existingPasskeyPayload = p
+                        existingPasskeyPayload = if (duplicating) null else p
                         f1 = p.relyingPartyName.ifBlank { p.relyingPartyId }
                         f6 = p.notes
                     }
                     is VaultSecretPayload.BankCard -> {
-                        f1 = p.cardName; f2 = p.cardholderName; f3 = p.cardNumber
-                        f4 = p.expiryMonth; f5 = p.expiryYear; f6 = p.cvv; f7 = p.pin
-                        f8 = p.billingZip; customFields = p.customFields
-                        existingRecoveryEntries = listOf(RecoveryCodeEntry(p.notes, false)) // preserve notes via dedicated field below
+                        f1 = if (duplicating) "${p.cardName} (Copy)" else p.cardName
+                        f2 = p.cardholderName
+                        f3 = if (duplicating) "" else p.cardNumber
+                        f4 = if (duplicating) "" else p.expiryMonth
+                        f5 = if (duplicating) "" else p.expiryYear
+                        f6 = if (duplicating) "" else p.cvv
+                        f7 = if (duplicating) "" else p.pin
+                        f8 = p.billingZip
+                        cardNotes = if (duplicating) "" else p.notes
+                        customFields = if (duplicating) p.customFields.map { it.copy(value = "") } else p.customFields
                     }
                     is VaultSecretPayload.CryptoWallet -> {
-                        f1 = p.walletName; f2 = p.network; f3 = p.publicAddress
-                        f4 = p.seedPhrase; f5 = p.privateKey; f6 = p.notes
-                        customFields = p.customFields
+                        f1 = if (duplicating) "${p.walletName} (Copy)" else p.walletName
+                        f2 = p.network
+                        f3 = if (duplicating) "" else p.publicAddress
+                        f4 = if (duplicating) "" else p.seedPhrase
+                        f5 = if (duplicating) "" else p.privateKey
+                        f6 = if (duplicating) "" else p.notes
+                        customFields = if (duplicating) p.customFields.map { it.copy(value = "") } else p.customFields
                     }
                     is VaultSecretPayload.SoftwareLicense -> {
-                        f1 = p.productName; f2 = p.edition; f3 = p.licenseKey
-                        f4 = p.registeredEmail; f5 = p.expiryDate; f6 = p.notes
-                        customFields = p.customFields
+                        f1 = p.productName; f2 = p.edition
+                        f3 = if (duplicating) "" else p.licenseKey
+                        f4 = if (duplicating) "" else p.registeredEmail
+                        f5 = p.expiryDate
+                        f6 = if (duplicating) "" else p.notes
+                        customFields = if (duplicating) p.customFields.map { it.copy(value = "") } else p.customFields
                     }
                     is VaultSecretPayload.RecoveryCodes -> {
                         f1 = p.serviceName
-                        existingRecoveryEntries = p.codes
-                        f2 = p.codes.joinToString("\n") { it.code }
-                        f6 = p.notes
+                        existingRecoveryEntries = if (duplicating) emptyList() else p.codes
+                        f2 = if (duplicating) "" else p.codes.joinToString("\n") { it.code }
+                        f6 = if (duplicating) "" else p.notes
                     }
                     is VaultSecretPayload.ApiKeyToken -> {
-                        f1 = p.serviceName; f3 = p.apiKey; f4 = p.accessToken
-                        f5 = p.secret; f6 = p.endpointUrl; f2 = p.notes; f7 = p.categoryLabel
-                        customFields = p.customFields
+                        f1 = p.serviceName
+                        f3 = if (duplicating) "" else p.apiKey
+                        f4 = if (duplicating) "" else p.accessToken
+                        f5 = if (duplicating) "" else p.secret
+                        f6 = p.endpointUrl
+                        f2 = if (duplicating) "" else p.notes
+                        f7 = p.categoryLabel
+                        customFields = if (duplicating) p.customFields.map { it.copy(value = "") } else p.customFields
                     }
                     is VaultSecretPayload.SecureNote -> {
-                        f1 = p.title; f5 = p.content; f7 = p.categoryLabel
+                        f1 = if (duplicating) "${p.title} (Copy)" else p.title
+                        f5 = if (duplicating) "" else p.content
+                        f7 = p.categoryLabel
                     }
                     is VaultSecretPayload.WifiNetwork -> {
-                        f1 = p.networkName; f4 = p.password; f2 = p.securityType.ifBlank { "WPA2/WPA3" }; f6 = p.notes
+                        f1 = if (duplicating) "${p.networkName} (Copy)" else p.networkName
+                        f4 = if (duplicating) "" else p.password
+                        f2 = p.securityType.ifBlank { "WPA2/WPA3" }
+                        f6 = if (duplicating) "" else p.notes
                     }
                     is VaultSecretPayload.PersonalInfo -> {
-                        f1 = p.title; f2 = p.fullName; f3 = p.email; f4 = p.phone; f5 = p.address; f6 = p.additionalInfo
-                        customFields = p.customFields
+                        f1 = if (duplicating) "${p.title} (Copy)" else p.title
+                        f2 = p.fullName
+                        f3 = if (duplicating) "" else p.email
+                        f4 = p.phone; f5 = p.address; f6 = p.additionalInfo
+                        customFields = if (duplicating) p.customFields.map { it.copy(value = "") } else p.customFields
                     }
                     is VaultSecretPayload.CookieSession -> {
-                        f1 = p.serviceName; f2 = p.accountLabel; f3 = p.websiteUrl
-                        f4 = p.cookiesData; f5 = p.formatLabel.ifBlank { "JSON / Netscape" }
-                        f6 = p.notes; f8 = p.expiresAt; customFields = p.customFields
+                        f1 = p.serviceName
+                        f2 = if (duplicating) "" else p.accountLabel
+                        f3 = p.websiteUrl
+                        f4 = if (duplicating) "" else p.cookiesData
+                        f5 = p.formatLabel.ifBlank { "JSON / Netscape" }
+                        f6 = if (duplicating) "" else p.notes
+                        f8 = if (duplicating) "" else p.expiresAt
+                        customFields = if (duplicating) p.customFields.map { it.copy(value = "") } else p.customFields
                     }
                 }
             } else {
@@ -314,7 +375,15 @@ fun VaultItemEditorScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(if (existingItemId == null) "Add Vault Item" else "Edit Vault Item") },
+                title = {
+                    Text(
+                        when {
+                            existingItemId != null -> "Edit Vault Item"
+                            isDuplicateMode -> "Duplicate Account"
+                            else -> "Add Vault Item"
+                        }
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onCancel) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
@@ -352,7 +421,21 @@ fun VaultItemEditorScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (existingItemId == null) {
+            if (isDuplicateMode) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Duplicating template — folder, status, and service info copied. Enter the new account's login or secret details below.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+            if (existingItemId == null && !isDuplicateMode) {
                 val creatableCategories = remember {
                     VaultCategory.entries.filter { it != VaultCategory.PASSKEY }
                 }
@@ -368,7 +451,7 @@ fun VaultItemEditorScreen(
                                 f1 = ""; f2 = if (cat == VaultCategory.WIFI) "WPA2/WPA3" else ""
                                 f3 = ""; f4 = ""
                                 f5 = if (cat == VaultCategory.COOKIE) "JSON / Netscape" else ""
-                                f6 = ""; f8 = ""
+                                f6 = ""; f8 = ""; cardNotes = ""
                                 customFields = emptyList()
                                 existingRecoveryEntries = emptyList()
                                 existingPasswordUpdatedAt = 0L
@@ -499,15 +582,30 @@ fun VaultItemEditorScreen(
                         },
                         modifier = Modifier.fillMaxWidth().testTag("editor_totp_secret")
                     )
-                    OutlinedTextField(f7, { onUserActivity(); f7 = it }, label = { Text("Folder (optional, e.g., ChatGPT)") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("editor_auth_folder"))
-                    if (availableAuthFolders.isNotEmpty()) {
+                    OutlinedTextField(
+                        value = f7,
+                        onValueChange = {
+                            onUserActivity()
+                            f7 = it
+                            folderName = it
+                        },
+                        label = { Text("Folder (optional, e.g., Proton Mail)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("editor_auth_folder")
+                    )
+                    val mergedAuthFolders = remember(availableAuthFolders, availableFolders) {
+                        (availableFolders + availableAuthFolders).distinctBy { it.lowercase() }.sortedBy { it.lowercase() }
+                    }
+                    if (mergedAuthFolders.isNotEmpty()) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(availableAuthFolders) { folder ->
+                            items(mergedAuthFolders) { folder ->
                                 FilterChip(
                                     selected = f7.trim().equals(folder, ignoreCase = true),
                                     onClick = {
                                         onUserActivity()
-                                        f7 = if (f7.trim().equals(folder, ignoreCase = true)) "" else folder
+                                        val next = if (f7.trim().equals(folder, ignoreCase = true)) "" else folder
+                                        f7 = next
+                                        folderName = next
                                     },
                                     label = { Text(folder) }
                                 )
@@ -548,7 +646,6 @@ fun VaultItemEditorScreen(
                 }
 
                 VaultCategory.BANK_CARD -> {
-                    val notesVal = existingRecoveryEntries.firstOrNull()?.code.orEmpty()
                     OutlinedTextField(f1, { onUserActivity(); f1 = it }, label = { Text("Card Label (e.g., Personal Visa) *") }, modifier = Modifier.fillMaxWidth().testTag("editor_card_name"))
                     OutlinedTextField(f2, { onUserActivity(); f2 = it }, label = { Text("Cardholder Name") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(
@@ -623,10 +720,10 @@ fun VaultItemEditorScreen(
                     }
                     OutlinedTextField(f8, { onUserActivity(); f8 = it }, label = { Text("Billing ZIP / Postal Code") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(
-                        value = notesVal,
+                        value = cardNotes,
                         onValueChange = { nextNotes ->
                             onUserActivity()
-                            existingRecoveryEntries = listOf(RecoveryCodeEntry(nextNotes, false))
+                            cardNotes = nextNotes
                         },
                         label = { Text("Notes") },
                         minLines = 2,
@@ -792,7 +889,17 @@ fun VaultItemEditorScreen(
                 VaultCategory.SECURE_NOTE -> {
                     OutlinedTextField(f1, { onUserActivity(); f1 = it }, label = { Text("Title *") }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(f7, { onUserActivity(); f7 = it }, label = { Text("Category") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(f5, { onUserActivity(); f5 = it }, label = { Text("Secure Note Content") }, minLines = 5, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = f5,
+                        onValueChange = { onUserActivity(); f5 = it },
+                        label = { Text("Secure Note Content") },
+                        supportingText = {
+                            val lineCount = if (f5.isEmpty()) 0 else f5.lines().size
+                            Text("${f5.length} chars • $lineCount ${if (lineCount == 1) "line" else "lines"}")
+                        },
+                        minLines = 8,
+                        modifier = Modifier.fillMaxWidth().testTag("editor_secure_note_content")
+                    )
                 }
 
                 VaultCategory.WIFI -> {
@@ -946,6 +1053,99 @@ fun VaultItemEditorScreen(
                 }
             }
 
+            // Unified Organization Section (Folder, Status, Linked Parent Account)
+            val parentPickerCandidates = remember(allParentCandidates, existingItemId) {
+                allParentCandidates.filter { it.id != existingItemId }
+            }
+            if (showPickParentDialog) {
+                PickParentAccountDialog(
+                    title = "Link to Parent Account",
+                    parentCandidates = parentPickerCandidates,
+                    currentParentId = linkedParentId,
+                    onDismiss = { showPickParentDialog = false },
+                    onSelectParent = { pickedId, syncFolder ->
+                        showPickParentDialog = false
+                        linkedParentId = pickedId
+                        if (syncFolder && !pickedId.isNullOrBlank()) {
+                            val parentFolder = parentPickerCandidates.firstOrNull { it.id == pickedId }?.folderName.orEmpty()
+                            if (parentFolder.isNotBlank()) {
+                                folderName = parentFolder
+                                if (category == VaultCategory.AUTHENTICATOR) f7 = parentFolder
+                            }
+                        }
+                    }
+                )
+            }
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Organization", style = MaterialTheme.typography.titleSmall)
+                    if (category != VaultCategory.AUTHENTICATOR) {
+                        OutlinedTextField(
+                            value = folderName,
+                            onValueChange = { onUserActivity(); folderName = it },
+                            label = { Text("Folder (optional, e.g., Proton Mail, Micro-Jobs)") },
+                            leadingIcon = { Icon(Icons.Outlined.Folder, contentDescription = null) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("editor_folder_input")
+                        )
+                        if (availableFolders.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(availableFolders) { folder ->
+                                    FilterChip(
+                                        selected = folderName.trim().equals(folder, ignoreCase = true),
+                                        onClick = {
+                                            onUserActivity()
+                                            folderName = if (folderName.trim().equals(folder, ignoreCase = true)) "" else folder
+                                        },
+                                        label = { Text(folder) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Outlined.Label, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Account Status", style = MaterialTheme.typography.labelLarge)
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(AccountStatus.entries) { status ->
+                            FilterChip(
+                                selected = accountStatus == status,
+                                onClick = {
+                                    onUserActivity()
+                                    accountStatus = status
+                                },
+                                label = { Text(if (status == AccountStatus.NONE) "None" else status.label) }
+                            )
+                        }
+                    }
+                    if (category != VaultCategory.PASSWORD && parentPickerCandidates.isNotEmpty()) {
+                        val linkedParent = parentPickerCandidates.firstOrNull { it.id == linkedParentId }
+                        FilledTonalButton(
+                            onClick = { showPickParentDialog = true },
+                            modifier = Modifier.fillMaxWidth().testTag("editor_link_parent_button")
+                        ) {
+                            Icon(Icons.Outlined.Link, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (linkedParent != null) "Linked to: ${linkedParent.title}"
+                                else "Link to an Account (Optional)"
+                            )
+                        }
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1001,6 +1201,8 @@ fun VaultItemEditorScreen(
                                 } else if (!Base32Codec.isValid(f3)) {
                                     errorMessage = "Enter a valid Base32 secret key."; null
                                 } else {
+                                    val resolvedFolder = f7.trim().ifBlank { folderName.trim() }
+                                    folderName = resolvedFolder
                                     VaultSecretPayload.AuthenticatorAccount(
                                         accountName = f2.trim().ifBlank { f1.trim() },
                                         issuer = f1.trim(),
@@ -1008,7 +1210,7 @@ fun VaultItemEditorScreen(
                                         algorithm = totpAlgorithm,
                                         digits = totpDigits,
                                         periodSeconds = totpPeriod,
-                                        folderName = f7.trim()
+                                        folderName = resolvedFolder
                                     )
                                 }
                             }
@@ -1035,7 +1237,7 @@ fun VaultItemEditorScreen(
                                     cvv = f6.trim(),
                                     pin = f7.trim(),
                                     billingZip = f8.trim(),
-                                    notes = existingRecoveryEntries.firstOrNull()?.code?.trim().orEmpty(),
+                                    notes = cardNotes.trim(),
                                     customFields = cleanCustomFields
                                 )
                             }
@@ -1140,9 +1342,19 @@ fun VaultItemEditorScreen(
                             focusManager.clearFocus()
                             isSaving = true
                             errorMessage = null
-                            onSave(existingItemId, payload, isFavorite) { err ->
+                            val resolvedFolder = if (payload is VaultSecretPayload.AuthenticatorAccount) {
+                                payload.folderName.trim()
+                            } else {
+                                folderName.trim()
+                            }
+                            val onErr: (String) -> Unit = { err ->
                                 isSaving = false
                                 errorMessage = err
+                            }
+                            if (onSaveWithOrg != null) {
+                                onSaveWithOrg(existingItemId, payload, isFavorite, resolvedFolder, accountStatus, linkedParentId, onErr)
+                            } else {
+                                onSave(existingItemId, payload, isFavorite, onErr)
                             }
                         }
                     },

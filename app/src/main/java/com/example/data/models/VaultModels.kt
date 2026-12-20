@@ -203,6 +203,24 @@ sealed interface VaultSecretPayload {
     ) : VaultSecretPayload
 }
 
+enum class AccountStatus(val key: String, val label: String) {
+    NONE("", "No Status"),
+    ACTIVE("ACTIVE", "Active"),
+    MAIN("MAIN", "Main"),
+    BACKUP("BACKUP", "Backup"),
+    LIMITED("LIMITED", "Limited"),
+    SUSPENDED("SUSPENDED", "Suspended");
+
+    companion object {
+        fun fromKey(raw: String): AccountStatus {
+            val clean = raw.trim().uppercase()
+            return entries.firstOrNull { it.key == clean } ?: NONE
+        }
+
+        val selectable: List<AccountStatus> = listOf(ACTIVE, MAIN, BACKUP, LIMITED, SUSPENDED)
+    }
+}
+
 data class VaultItemSummary(
     val id: String,
     val category: VaultCategory,
@@ -211,7 +229,10 @@ data class VaultItemSummary(
     val isFavorite: Boolean,
     val createdAt: Long,
     val updatedAt: Long,
-    val deletedAt: Long? = null
+    val deletedAt: Long? = null,
+    val folderName: String = "",
+    val accountStatus: String = "",
+    val linkedParentId: String? = null
 )
 
 data class DecryptedVaultItem(
@@ -222,7 +243,10 @@ data class DecryptedVaultItem(
     val isFavorite: Boolean,
     val createdAt: Long,
     val updatedAt: Long,
-    val payload: VaultSecretPayload
+    val payload: VaultSecretPayload,
+    val folderName: String = "",
+    val accountStatus: String = "",
+    val linkedParentId: String? = null
 )
 
 @Serializable

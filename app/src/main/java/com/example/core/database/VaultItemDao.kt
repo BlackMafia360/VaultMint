@@ -35,6 +35,21 @@ interface VaultItemDao {
     @Query("UPDATE vault_items SET is_favorite = :isFavorite, updated_at = :updatedAt WHERE id = :id")
     suspend fun updateFavorite(id: String, isFavorite: Boolean, updatedAt: Long)
 
+    @Query("UPDATE vault_items SET folder_name = :folderName, updated_at = :updatedAt WHERE id IN (:ids)")
+    suspend fun updateFolderByIds(ids: List<String>, folderName: String, updatedAt: Long)
+
+    @Query("UPDATE vault_items SET folder_name = :newName, updated_at = :updatedAt WHERE LOWER(folder_name) = LOWER(:oldName)")
+    suspend fun renameFolder(oldName: String, newName: String, updatedAt: Long): Int
+
+    @Query("UPDATE vault_items SET account_status = :status, updated_at = :updatedAt WHERE id IN (:ids)")
+    suspend fun updateStatusByIds(ids: List<String>, status: String, updatedAt: Long)
+
+    @Query("UPDATE vault_items SET linked_parent_id = :parentId, updated_at = :updatedAt WHERE id IN (:ids)")
+    suspend fun updateLinkedParentByIds(ids: List<String>, parentId: String?, updatedAt: Long)
+
+    @Query("UPDATE vault_items SET linked_parent_id = NULL, updated_at = :updatedAt WHERE linked_parent_id IN (:parentIds)")
+    suspend fun clearLinkedParentReferences(parentIds: List<String>, updatedAt: Long)
+
     @Query("UPDATE vault_items SET deleted_at = :deletedAt WHERE id = :id")
     suspend fun softDeleteById(id: String, deletedAt: Long)
 

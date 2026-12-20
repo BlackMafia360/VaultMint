@@ -26,6 +26,7 @@ import com.example.core.security.SecurityAuditEngine
 import com.example.core.security.SecurityAuditReport
 import com.example.core.security.VaultLockState
 import com.example.data.local.AppSecurityPreferences
+import com.example.data.models.AccountStatus
 import com.example.data.models.AutoLockTimeout
 import com.example.data.models.BackupHistoryEntry
 import com.example.data.models.BackupSyncState
@@ -80,6 +81,17 @@ data class VaultPasswordHealth(
     val totalPasswords: Int = 0,
     val reusedItems: List<PasswordHealthIssueItem> = emptyList(),
     val weakItems: List<PasswordHealthIssueItem> = emptyList()
+)
+
+const val UNFILED_FOLDER_KEY = "__vaultmint_unfiled__"
+
+private data class VaultFilterCriteria(
+    val query: String,
+    val category: VaultCategory?,
+    val folder: String?,
+    val status: AccountStatus?,
+    val favoritesOnly: Boolean,
+    val linkedOnly: Boolean
 )
 
 private data class CachedPasswordSnapshot(
@@ -177,6 +189,15 @@ class VaultViewModel(
     private val _selectedCategory = MutableStateFlow<VaultCategory?>(null)
     val selectedCategory: StateFlow<VaultCategory?> = _selectedCategory.asStateFlow()
 
+    private val _selectedFolder = MutableStateFlow<String?>(null)
+    val selectedFolder: StateFlow<String?> = _selectedFolder.asStateFlow()
+
+    private val _selectedStatus = MutableStateFlow<AccountStatus?>(null)
+    val selectedStatus: StateFlow<AccountStatus?> = _selectedStatus.asStateFlow()
+
+    private val _linkedOnly = MutableStateFlow(false)
+    val linkedOnly: StateFlow<Boolean> = _linkedOnly.asStateFlow()
+
     private val _favoritesOnly = MutableStateFlow(false)
     val favoritesOnly: StateFlow<Boolean> = _favoritesOnly.asStateFlow()
 
@@ -233,21 +254,82 @@ class VaultViewModel(
         container.vaultRepository.observeSummaries()
             .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val filteredSummaries: StateFlow<List<VaultItemSummary>> = combine(
-        allSummaries,
+    val vaultFolders: StateFlow<List<String>> = combine(
+        container.preferencesStore.customVaultFolders,
+        container.preferencesStore.customAuthFolders,
+        allSummaries
+    ) { customVault, customAuth, items ->
+        (customVault + customAuth + items.map { it.folderName })
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+            .sortedBy { it.lowercase() }
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val folderCounts: StateFlow<Map<String, Int>> = allSummaries
+        .map { items ->
+            items.asSequence()
+                .map { it.folderName.trim().lowercase() }
+                .filter { it.isNotEmpty() }
+                .groupingBy { it }
+                .eachCount()
+        }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    val linkedCategoriesByParentId: StateFlow<Map<String, List<VaultCategory>>> = allSummaries
+        .map { items ->
+            items.asSequence()
+                .filter { !it.linkedParentId.isNullOrBlank() }
+                .groupBy { it.linkedParentId!! }
+                .mapValues { (_, children) ->
+                    children.map { it.category }.distinct().sortedBy { it.ordinal }
+                }
+        }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    private val filterCriteriaFlow = combine(
         _searchQuery,
         _selectedCategory,
-        _favoritesOnly
-    ) { items, query, category, favOnly ->
-        val q = query.trim().lowercase()
+        _selectedFolder,
+        _selectedStatus,
+        combine(_favoritesOnly, _linkedOnly) { fav, linked -> fav to linked }
+    ) { query, category, folder, status, (favOnly, linkedOnly) ->
+        VaultFilterCriteria(
+            query = query.trim().lowercase(),
+            category = category,
+            folder = folder,
+            status = status,
+            favoritesOnly = favOnly,
+            linkedOnly = linkedOnly
+        )
+    }
+
+    val filteredSummaries: StateFlow<List<VaultItemSummary>> = combine(
+        allSummaries,
+        filterCriteriaFlow,
+        linkedCategoriesByParentId
+    ) { items, criteria, linkedMap ->
+        val q = criteria.query
         items.filter { item ->
-            val matchesCat = category == null || item.category == category
-            val matchesFav = !favOnly || item.isFavorite
+            val matchesCat = criteria.category == null || item.category == criteria.category
+            val matchesFav = !criteria.favoritesOnly || item.isFavorite
+            val matchesFolder = when (val f = criteria.folder) {
+                null -> true
+                UNFILED_FOLDER_KEY -> item.folderName.isBlank()
+                else -> item.folderName.trim().equals(f.trim(), ignoreCase = true)
+            }
+            val itemStatus = AccountStatus.fromKey(item.accountStatus)
+            val matchesStatus = criteria.status == null || itemStatus == criteria.status
+            val hasLinks = linkedMap.containsKey(item.id) || !item.linkedParentId.isNullOrBlank()
+            val matchesLinked = !criteria.linkedOnly || hasLinks
             val matchesQuery = q.isEmpty() ||
                 item.title.lowercase().contains(q) ||
                 item.subtitle.lowercase().contains(q) ||
-                item.category.displayName.lowercase().contains(q)
-            matchesCat && matchesFav && matchesQuery
+                item.category.displayName.lowercase().contains(q) ||
+                item.folderName.lowercase().contains(q) ||
+                (itemStatus != AccountStatus.NONE && itemStatus.label.lowercase().contains(q))
+            matchesCat && matchesFav && matchesFolder && matchesStatus && matchesLinked && matchesQuery
         }
     }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -314,9 +396,10 @@ class VaultViewModel(
 
     val authFolders: StateFlow<List<String>> = combine(
         container.preferencesStore.customAuthFolders,
+        container.preferencesStore.customVaultFolders,
         authenticatorAccounts
-    ) { custom, accounts ->
-        (custom + accounts.map { it.folderName })
+    ) { custom, vaultCustom, accounts ->
+        (custom + vaultCustom + accounts.map { it.folderName })
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinctBy { it.lowercase() }
@@ -529,9 +612,34 @@ class VaultViewModel(
         _selectedCategory.value = category
     }
 
+    fun setSelectedFolder(folder: String?) {
+        recordActivity()
+        _selectedFolder.value = folder
+    }
+
+    fun setSelectedStatus(status: AccountStatus?) {
+        recordActivity()
+        _selectedStatus.value = status
+    }
+
+    fun setLinkedOnly(only: Boolean) {
+        recordActivity()
+        _linkedOnly.value = only
+    }
+
     fun setFavoritesOnly(only: Boolean) {
         recordActivity()
         _favoritesOnly.value = only
+    }
+
+    fun clearVaultFilters() {
+        recordActivity()
+        _searchQuery.value = ""
+        _selectedCategory.value = null
+        _selectedFolder.value = null
+        _selectedStatus.value = null
+        _favoritesOnly.value = false
+        _linkedOnly.value = false
     }
 
     fun createVault(password: String, confirmPassword: String) {
@@ -931,17 +1039,256 @@ class VaultViewModel(
         }
     }
 
-    fun createAuthFolder(folderName: String) {
+    fun saveItemWithOrganization(
+        id: String?,
+        payload: VaultSecretPayload,
+        isFavorite: Boolean,
+        folderName: String,
+        accountStatus: AccountStatus,
+        linkedParentId: String?,
+        onError: (String) -> Unit = {},
+        onDone: (String) -> Unit = {}
+    ) {
+        recordActivity()
+        val cleanFolder = folderName.trim()
+        viewModelScope.launch {
+            try {
+                val savedId = container.vaultRepository.saveItemWithOrganization(
+                    id = id,
+                    payload = payload,
+                    isFavorite = isFavorite,
+                    folderName = cleanFolder,
+                    accountStatus = accountStatus.key,
+                    linkedParentId = linkedParentId
+                )
+                if (cleanFolder.isNotEmpty()) {
+                    container.preferencesStore.addCustomVaultFolder(cleanFolder)
+                    if (payload is VaultSecretPayload.AuthenticatorAccount) {
+                        container.preferencesStore.addCustomAuthFolder(cleanFolder)
+                    }
+                }
+                _statusMessage.value = "Saved to encrypted vault."
+                triggerAutoBackup()
+                onDone(savedId)
+            } catch (e: Exception) {
+                val msg = e.localizedMessage ?: "Failed to save item. Unlock vault and retry."
+                _statusMessage.value = msg
+                onError(msg)
+            }
+        }
+    }
+
+    fun createVaultFolder(folderName: String) {
         val clean = folderName.trim()
         if (clean.isEmpty()) return
         recordActivity()
         viewModelScope.launch {
-            runCatching { container.preferencesStore.addCustomAuthFolder(clean) }
+            runCatching { container.preferencesStore.addCustomVaultFolder(clean) }
                 .onSuccess {
                     _statusMessage.value = "Folder \"$clean\" ready."
                     triggerAutoBackup()
                 }
                 .onFailure { _statusMessage.value = it.localizedMessage ?: "Could not create folder." }
+        }
+    }
+
+    fun renameVaultFolder(oldName: String, newName: String) {
+        val cleanOld = oldName.trim()
+        val cleanNew = newName.trim()
+        if (cleanOld.isEmpty() || cleanNew.isEmpty() || cleanOld == cleanNew) return
+        recordActivity()
+        viewModelScope.launch {
+            try {
+                container.vaultRepository.renameVaultFolder(cleanOld, cleanNew)
+                container.preferencesStore.renameCustomVaultFolder(cleanOld, cleanNew)
+                if (_selectedFolder.value?.equals(cleanOld, ignoreCase = true) == true) {
+                    _selectedFolder.value = cleanNew
+                }
+                _statusMessage.value = "Renamed folder \"$cleanOld\" to \"$cleanNew\"."
+                triggerAutoBackup()
+            } catch (e: Exception) {
+                _statusMessage.value = e.localizedMessage ?: "Could not rename folder."
+            }
+        }
+    }
+
+    fun deleteVaultFolder(folderName: String) {
+        val clean = folderName.trim()
+        if (clean.isEmpty()) return
+        recordActivity()
+        viewModelScope.launch {
+            try {
+                val members = allSummaries.value
+                    .filter { it.folderName.trim().equals(clean, ignoreCase = true) }
+                    .map { it.id }
+                    .toSet()
+                if (members.isNotEmpty()) {
+                    container.vaultRepository.moveItemsToFolder(members, "")
+                }
+                container.preferencesStore.removeCustomVaultFolder(clean)
+                container.preferencesStore.removeCustomAuthFolder(clean)
+                if (_selectedFolder.value?.equals(clean, ignoreCase = true) == true) {
+                    _selectedFolder.value = null
+                }
+                _statusMessage.value = if (members.isEmpty()) {
+                    "Deleted folder \"$clean\"."
+                } else {
+                    "Deleted folder \"$clean\" (items kept as Unfiled)."
+                }
+                triggerAutoBackup()
+            } catch (e: Exception) {
+                _statusMessage.value = e.localizedMessage ?: "Could not delete folder."
+            }
+        }
+    }
+
+    fun moveItemsToFolder(itemIds: Set<String>, folderName: String) {
+        val idsSnapshot = itemIds.toSet()
+        if (idsSnapshot.isEmpty()) return
+        val cleanFolder = folderName.trim()
+        recordActivity()
+        viewModelScope.launch {
+            try {
+                if (cleanFolder.isNotEmpty()) {
+                    container.preferencesStore.addCustomVaultFolder(cleanFolder)
+                }
+                val count = container.vaultRepository.moveItemsToFolder(idsSnapshot, cleanFolder)
+                _statusMessage.value = if (cleanFolder.isEmpty()) {
+                    "Removed $count ${if (count == 1) "item" else "items"} from folder."
+                } else {
+                    "Moved $count ${if (count == 1) "item" else "items"} to \"$cleanFolder\"."
+                }
+                triggerAutoBackup()
+            } catch (e: Exception) {
+                _statusMessage.value = e.localizedMessage ?: "Failed to move items."
+            }
+        }
+    }
+
+    fun setItemsStatus(itemIds: Set<String>, status: AccountStatus) {
+        val idsSnapshot = itemIds.toSet()
+        if (idsSnapshot.isEmpty()) return
+        recordActivity()
+        viewModelScope.launch {
+            try {
+                val count = container.vaultRepository.setItemsStatus(idsSnapshot, status.key)
+                _statusMessage.value = if (status == AccountStatus.NONE) {
+                    "Cleared status on $count ${if (count == 1) "item" else "items"}."
+                } else {
+                    "Marked $count ${if (count == 1) "item" else "items"} as ${status.label}."
+                }
+                triggerAutoBackup()
+            } catch (e: Exception) {
+                _statusMessage.value = e.localizedMessage ?: "Failed to update account status."
+            }
+        }
+    }
+
+    fun linkItemsToParent(
+        childIds: Set<String>,
+        parentId: String?,
+        syncFolderToParent: Boolean = true,
+        onComplete: () -> Unit = {}
+    ) {
+        val idsSnapshot = childIds.toSet()
+        if (idsSnapshot.isEmpty()) return
+        recordActivity()
+        viewModelScope.launch {
+            try {
+                val count = container.vaultRepository.linkItemsToParent(idsSnapshot, parentId, syncFolderToParent)
+                _statusMessage.value = if (parentId.isNullOrBlank()) {
+                    "Unlinked $count ${if (count == 1) "item" else "items"}."
+                } else {
+                    "Linked $count ${if (count == 1) "item" else "items"} into account bundle."
+                }
+                triggerAutoBackup()
+                onComplete()
+            } catch (e: Exception) {
+                _statusMessage.value = e.localizedMessage ?: "Failed to link items."
+            }
+        }
+    }
+
+    suspend fun loadDecryptedChildrenForParent(parentId: String): List<DecryptedVaultItem> {
+        val childIds = allSummaries.value.filter { it.linkedParentId == parentId }.map { it.id }
+        return childIds.mapNotNull { id ->
+            runCatching { container.vaultRepository.getDecryptedItem(id) }.getOrNull()
+        }
+    }
+
+    fun findSuggestedBundleItems(parent: DecryptedVaultItem): List<VaultItemSummary> {
+        val tokens = buildSet {
+            val baseTitle = parent.title.trim().lowercase()
+            if (baseTitle.length >= 3) add(baseTitle)
+            if (parent.payload is VaultSecretPayload.PasswordAccount) {
+                val p = parent.payload
+                p.email.trim().lowercase().takeIf { it.length >= 5 }?.let { add(it) }
+                p.username.trim().lowercase().takeIf { it.length >= 4 }?.let { add(it) }
+                val host = p.websiteUrl.trim().lowercase()
+                    .substringAfter("://", p.websiteUrl.trim().lowercase())
+                    .substringBefore('/').substringBefore('?').substringBefore(':')
+                    .removePrefix("www.")
+                host.substringBefore('.').takeIf { it.length >= 3 }?.let { add(it) }
+            }
+        }
+        if (tokens.isEmpty()) return emptyList()
+        return allSummaries.value.filter { candidate ->
+            if (candidate.id == parent.id) return@filter false
+            if (!candidate.linkedParentId.isNullOrBlank()) return@filter false
+            if (candidate.category == VaultCategory.PASSWORD) return@filter false
+            val hay = "${candidate.title} ${candidate.subtitle}".lowercase()
+            tokens.any { tok -> hay.contains(tok) }
+        }
+    }
+
+    suspend fun findRelatedEmailAccounts(email: String, excludeItemId: String): List<VaultItemSummary> {
+        val cleanEmail = email.trim().lowercase()
+        if (cleanEmail.length < 4 || !cleanEmail.contains('@')) return emptyList()
+        return container.vaultRepository.getDecryptedItemsByCategory(VaultCategory.PASSWORD)
+            .filter { item ->
+                if (item.id == excludeItemId) return@filter false
+                val p = item.payload as? VaultSecretPayload.PasswordAccount ?: return@filter false
+                p.email.trim().lowercase() == cleanEmail || p.username.trim().lowercase() == cleanEmail
+            }
+            .map { item ->
+                VaultItemSummary(
+                    id = item.id,
+                    category = item.category,
+                    title = item.title,
+                    subtitle = item.subtitle,
+                    isFavorite = item.isFavorite,
+                    createdAt = item.createdAt,
+                    updatedAt = item.updatedAt,
+                    folderName = item.folderName,
+                    accountStatus = item.accountStatus,
+                    linkedParentId = item.linkedParentId
+                )
+            }
+    }
+
+    fun getLiveTotpForItem(itemId: String): CachedAuthenticatorAccount? {
+        val accounts = authenticatorAccounts.value
+        val direct = accounts.firstOrNull { it.id == itemId }
+        if (direct != null) return direct
+        val linkedAuthIds = allSummaries.value
+            .filter { it.linkedParentId == itemId && it.category == VaultCategory.AUTHENTICATOR }
+            .map { it.id }
+            .toSet()
+        return accounts.firstOrNull { linkedAuthIds.contains(it.id) }
+    }
+
+    fun createAuthFolder(folderName: String) {
+        val clean = folderName.trim()
+        if (clean.isEmpty()) return
+        recordActivity()
+        viewModelScope.launch {
+            runCatching {
+                container.preferencesStore.addCustomAuthFolder(clean)
+                container.preferencesStore.addCustomVaultFolder(clean)
+            }.onSuccess {
+                _statusMessage.value = "Folder \"$clean\" ready."
+                triggerAutoBackup()
+            }.onFailure { _statusMessage.value = it.localizedMessage ?: "Could not create folder." }
         }
     }
 
@@ -968,6 +1315,7 @@ class VaultViewModel(
             try {
                 if (cleanFolder.isNotEmpty()) {
                     container.preferencesStore.addCustomAuthFolder(cleanFolder)
+                    container.preferencesStore.addCustomVaultFolder(cleanFolder)
                 }
                 val movedCount = container.vaultRepository.moveAuthenticatorAccountsToFolder(idsSnapshot, cleanFolder)
                 _statusMessage.value = if (cleanFolder.isEmpty()) {
@@ -1173,13 +1521,15 @@ class VaultViewModel(
                 val appBindings = container.preferencesStore.getLinkedAppBindings()
                 val webBindings = container.preferencesStore.getLinkedWebBindings()
                 val folders = container.preferencesStore.getCustomAuthFoldersOnce()
+                val vaultFolders = container.preferencesStore.getCustomVaultFoldersOnce()
                 val encryptedBytes = withContext(Dispatchers.Default) {
                     BackupPackageManager.createEncryptedBackup(
                         items = items,
                         masterPassword = masterPassword.toCharArray(),
                         linkedAppBindings = appBindings,
                         linkedWebBindings = webBindings,
-                        customAuthFolders = folders
+                        customAuthFolders = folders,
+                        customVaultFolders = vaultFolders
                     )
                 }
                 withContext(Dispatchers.IO) {
@@ -1351,6 +1701,7 @@ class VaultViewModel(
                     appBindings = preview.linkedAppBindings,
                     webBindings = preview.linkedWebBindings,
                     folders = preview.customAuthFolders,
+                    vaultFolders = preview.customVaultFolders,
                     replaceExisting = true
                 )
                 registerImportedAuthFolders(preview.items)
@@ -1389,6 +1740,7 @@ class VaultViewModel(
                         appBindings = preview.linkedAppBindings,
                         webBindings = preview.linkedWebBindings,
                         folders = preview.customAuthFolders,
+                        vaultFolders = preview.customVaultFolders,
                         replaceExisting = false
                     )
                     registerImportedAuthFolders(preview.items)
@@ -1410,6 +1762,7 @@ class VaultViewModel(
                         appBindings = preview.linkedAppBindings,
                         webBindings = preview.linkedWebBindings,
                         folders = preview.customAuthFolders,
+                        vaultFolders = preview.customVaultFolders,
                         replaceExisting = true
                     )
                     registerImportedAuthFolders(preview.items)
@@ -1572,6 +1925,13 @@ class VaultViewModel(
             .forEach { folder ->
                 runCatching { container.preferencesStore.addCustomAuthFolder(folder) }
             }
+        items.asSequence()
+            .map { it.folderName.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+            .forEach { folder ->
+                runCatching { container.preferencesStore.addCustomVaultFolder(folder) }
+            }
     }
 
     private fun resolveDisplayName(uri: Uri): String? {
@@ -1698,13 +2058,15 @@ class VaultViewModel(
                 val appBindings = container.preferencesStore.getLinkedAppBindings()
                 val webBindings = container.preferencesStore.getLinkedWebBindings()
                 val folders = container.preferencesStore.getCustomAuthFoldersOnce()
+                val vaultFolders = container.preferencesStore.getCustomVaultFoldersOnce()
                 val encryptedBytes = withContext(Dispatchers.Default) {
                     BackupPackageManager.createEncryptedBackup(
                         items = items,
                         masterPassword = masterPassword.toCharArray(),
                         linkedAppBindings = appBindings,
                         linkedWebBindings = webBindings,
-                        customAuthFolders = folders
+                        customAuthFolders = folders,
+                        customVaultFolders = vaultFolders
                     )
                 }
                 val envelope = BackupPackageManager.validateEnvelopeFormat(encryptedBytes)

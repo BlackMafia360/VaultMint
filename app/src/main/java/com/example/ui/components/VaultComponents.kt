@@ -186,13 +186,23 @@ fun SecretFieldRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(6.dp))
-                Text(
-                    text = if (isSecret && !isRevealed) "••••••••••••" else value,
-                    style = if (isSecret) MonoSecretStyle else MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = if (isSecret && !isRevealed) 1 else 8,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (isSecret && !isRevealed) {
+                    Text(
+                        text = "••••••••••••",
+                        style = MonoSecretStyle,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else {
+                    androidx.compose.foundation.text.selection.SelectionContainer {
+                        Text(
+                            text = value,
+                            style = if (isSecret) MonoSecretStyle else MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (isSecret) {
