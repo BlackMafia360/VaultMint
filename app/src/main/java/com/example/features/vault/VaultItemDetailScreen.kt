@@ -129,9 +129,6 @@ fun VaultItemDetailScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var item by remember { mutableStateOf<DecryptedVaultItem?>(null) }
-    var linkedChildren by remember { mutableStateOf<List<DecryptedVaultItem>>(emptyList()) }
-    var suggestedMatches by remember { mutableStateOf<List<VaultItemSummary>>(emptyList()) }
-    var relatedAccounts by remember { mutableStateOf<List<VaultItemSummary>>(emptyList()) }
     val revealedFields = remember { mutableStateMapOf<String, Boolean>() }
     var pendingAuthAction by remember { mutableStateOf<PendingDetailAuthAction?>(null) }
     var pendingQrModal by remember { mutableStateOf<PendingQrModalData?>(null) }
@@ -139,36 +136,10 @@ fun VaultItemDetailScreen(
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showFolderDialog by remember { mutableStateOf(false) }
-    var showStatusDialog by remember { mutableStateOf(false) }
-    var showLinkChildrenDialog by remember { mutableStateOf(false) }
-    var showPickParentDialog by remember { mutableStateOf(false) }
     var showFullScreenNote by remember { mutableStateOf(false) }
 
     suspend fun refreshEntryAndRelations() {
-        val loaded = loadItem(itemId)
-        item = loaded
-        if (loaded != null) {
-            linkedChildren = loadLinkedChildren(loaded.id)
-            suggestedMatches = if (loaded.category == VaultCategory.PASSWORD) {
-                findSuggestedBundleItems(loaded)
-            } else {
-                emptyList()
-            }
-            val emailForLookup = when (val p = loaded.payload) {
-                is VaultSecretPayload.PasswordAccount -> p.email
-                is VaultSecretPayload.PersonalInfo -> p.email
-                else -> ""
-            }
-            relatedAccounts = if (emailForLookup.isNotBlank()) {
-                findRelatedEmailAccounts(emailForLookup, loaded.id)
-            } else {
-                emptyList()
-            }
-        } else {
-            linkedChildren = emptyList()
-            suggestedMatches = emptyList()
-            relatedAccounts = emptyList()
-        }
+        item = loadItem(itemId)
     }
 
     // Ensure revealed secrets are hidden whenever leaving or re-locking
@@ -385,93 +356,6 @@ fun VaultItemDetailScreen(
             )
         }
 
-        if (showStatusDialog) {
-            SetStatusDialog(
-                title = "Account Status",
-                currentStatus = AccountStatus.fromKey(loaded.accountStatus),
-                onDismiss = { showStatusDialog = false },
-                onSelectStatus = { nextStatus ->
-                    showStatusDialog = false
-                    item = loaded.copy(accountStatus = nextStatus.key)
-                    onSetItemStatus(loaded.id, nextStatus)
-                }
-            )
-        }
-
-        if (showLinkChildrenDialog) {
-            val childCandidates = remember(allItems, loaded.id, linkedChildren) {
-                val alreadyLinked = linkedChildren.map { it.id }.toSet()
-                allItems.filter { candidate ->
-                    candidate.id != loaded.id &&
-                        !alreadyLinked.contains(candidate.id) &&
-                        candidate.category != VaultCategory.PASSWORD
-                }
-            }
-            val suggestedSet = remember(suggestedMatches) { suggestedMatches.map { it.id }.toSet() }
-            LinkItemsPickerDialog(
-                title = "Link to ${loaded.title}",
-                subtitle = "Attach existing 2FA keys, recovery codes, passkeys, cookies, or notes into this account bundle.",
-                candidates = childCandidates,
-                suggestedIds = suggestedSet,
-                onDismiss = { showLinkChildrenDialog = false },
-                onConfirm = { pickedIds, syncFolder ->
-                    showLinkChildrenDialog = false
-                    onLinkItemsToParent(pickedIds, loaded.id, syncFolder)
-                    scope.launch { refreshEntryAndRelations() }
-                }
-            )
-        }
-
-        if (showPickParentDialog) {
-            val parentCandidates = remember(allItems, loaded.id) {
-                allItems.filter { it.id != loaded.id && it.category == VaultCategory.PASSWORD }
-                    .ifEmpty { allItems.filter { it.id != loaded.id } }
-            }
-            val matchHints = remember(loaded) {
-                buildList {
-                    add(loaded.title)
-                    add(loaded.subtitle)
-                    if (loaded.folderName.isNotBlank()) add(loaded.folderName)
-                    when (val p = loaded.payload) {
-                        is VaultSecretPayload.AuthenticatorAccount -> {
-                            add(p.issuer)
-                            add(p.accountName)
-                            if (p.folderName.isNotBlank()) add(p.folderName)
-                        }
-                        is VaultSecretPayload.RecoveryCodes -> add(p.serviceName)
-                        is VaultSecretPayload.CookieSession -> {
-                            add(p.serviceName)
-                            add(p.accountLabel)
-                        }
-                        is VaultSecretPayload.PasskeyCredential -> {
-                            add(p.relyingPartyName)
-                            add(p.userName)
-                        }
-                        is VaultSecretPayload.ApiKeyToken -> add(p.serviceName)
-                        is VaultSecretPayload.SoftwareLicense -> {
-                            add(p.productName)
-                            add(p.registeredEmail)
-                        }
-                        is VaultSecretPayload.PersonalInfo -> add(p.email)
-                        else -> Unit
-                    }
-                }.filter { it.isNotBlank() }
-            }
-            PickParentAccountDialog(
-                title = "Link \"${loaded.title}\" to Account",
-                parentCandidates = parentCandidates,
-                currentParentId = loaded.linkedParentId,
-                matchHints = matchHints,
-                onDismiss = { showPickParentDialog = false },
-                onSelectParent = { parentId, syncFolder ->
-                    showPickParentDialog = false
-                    item = loaded.copy(linkedParentId = parentId)
-                    onLinkItemsToParent(setOf(loaded.id), parentId, syncFolder)
-                    scope.launch { refreshEntryAndRelations() }
-                }
-            )
-        }
-
         if (showFullScreenNote && loaded.payload is VaultSecretPayload.SecureNote && revealedFields["note_content"] == true) {
             FullScreenNoteDialog(
                 title = loaded.title,
@@ -535,30 +419,9 @@ fun VaultItemDetailScreen(
                                 },
                                 modifier = Modifier.testTag("detail_menu_move_folder")
                             )
-                            if (loaded.category != VaultCategory.PASSWORD) {
-                                DropdownMenuItem(
-                                    text = { Text("Link to Account") },
-                                    leadingIcon = { Icon(Icons.Outlined.Link, contentDescription = null) },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        showPickParentDialog = true
-                                    },
-                                    modifier = Modifier.testTag("detail_menu_link_account")
-                                )
-                            } else {
-                                DropdownMenuItem(
-                                    text = { Text("Attach 2FA / Recovery / Cookie") },
-                                    leadingIcon = { Icon(Icons.Outlined.Link, contentDescription = null) },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        showLinkChildrenDialog = true
-                                    },
-                                    modifier = Modifier.testTag("detail_menu_attach_items")
-                                )
-                            }
                             if (loaded.category != VaultCategory.PASSKEY) {
                                 DropdownMenuItem(
-                                    text = { Text("Duplicate as Template") },
+                                    text = { Text("Copy as New") },
                                     leadingIcon = { Icon(Icons.Outlined.LibraryAdd, contentDescription = null) },
                                     onClick = {
                                         showOverflowMenu = false
@@ -606,18 +469,9 @@ fun VaultItemDetailScreen(
                     Text(loaded.title, style = MaterialTheme.typography.headlineSmall)
                 }
 
-                val parentSummary = remember(allItems, loaded.linkedParentId) {
-                    loaded.linkedParentId?.let { pid -> allItems.firstOrNull { it.id == pid } }
-                }
                 ItemOrganizationChipsBar(
                     folderName = loaded.folderName,
-                    status = AccountStatus.fromKey(loaded.accountStatus),
-                    parentSummary = parentSummary,
-                    showParentAction = loaded.category != VaultCategory.PASSWORD,
-                    onChangeFolderClick = { showFolderDialog = true },
-                    onChangeStatusClick = { showStatusDialog = true },
-                    onParentClick = { parentSummary?.let { onOpenItem(it.id) } },
-                    onLinkToParentClick = { showPickParentDialog = true }
+                    onChangeFolderClick = { showFolderDialog = true }
                 )
 
                 when (val p = loaded.payload) {
@@ -1230,39 +1084,6 @@ fun VaultItemDetailScreen(
                             onCopy = ::requestCopy
                         )
                     }
-                }
-
-                if (loaded.category == VaultCategory.PASSWORD || linkedChildren.isNotEmpty() || suggestedMatches.isNotEmpty()) {
-                    LinkedAccountBundleCard(
-                        linkedChildren = linkedChildren,
-                        suggestedMatches = suggestedMatches,
-                        revealedFields = revealedFields,
-                        onToggleReveal = ::requestReveal,
-                        onCopySecret = ::requestCopy,
-                        onOpenItem = onOpenItem,
-                        onUnlinkChild = { childId ->
-                            onLinkItemsToParent(setOf(childId), null, false)
-                            scope.launch { refreshEntryAndRelations() }
-                        },
-                        onLinkSuggested = { ids ->
-                            onLinkItemsToParent(ids, loaded.id, true)
-                            scope.launch { refreshEntryAndRelations() }
-                        },
-                        onOpenLinkPicker = { showLinkChildrenDialog = true }
-                    )
-                }
-
-                val lookupEmail = when (val p = loaded.payload) {
-                    is VaultSecretPayload.PasswordAccount -> p.email
-                    is VaultSecretPayload.PersonalInfo -> p.email
-                    else -> ""
-                }
-                if (relatedAccounts.isNotEmpty() && lookupEmail.isNotBlank()) {
-                    RelatedEmailAccountsCard(
-                        email = lookupEmail,
-                        relatedAccounts = relatedAccounts,
-                        onOpenAccount = onOpenItem
-                    )
                 }
 
                 Spacer(Modifier.height(4.dp))

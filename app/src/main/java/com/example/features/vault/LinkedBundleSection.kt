@@ -72,13 +72,13 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun ItemOrganizationChipsBar(
     folderName: String,
-    status: AccountStatus,
-    parentSummary: VaultItemSummary?,
-    showParentAction: Boolean,
+    status: AccountStatus = AccountStatus.NONE,
+    parentSummary: VaultItemSummary? = null,
+    showParentAction: Boolean = false,
     onChangeFolderClick: () -> Unit,
-    onChangeStatusClick: () -> Unit,
-    onParentClick: () -> Unit,
-    onLinkToParentClick: () -> Unit
+    onChangeStatusClick: () -> Unit = {},
+    onParentClick: () -> Unit = {},
+    onLinkToParentClick: () -> Unit = {}
 ) {
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -90,7 +90,7 @@ internal fun ItemOrganizationChipsBar(
             leadingIcon = { Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(16.dp)) },
             label = {
                 Text(
-                    if (folderName.isBlank()) "Add Folder"
+                    if (folderName.isBlank()) "Move to Folder"
                     else VaultFolderPath.displayBreadcrumb(folderName),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -98,32 +98,6 @@ internal fun ItemOrganizationChipsBar(
             },
             modifier = Modifier.testTag("detail_folder_chip")
         )
-        AssistChip(
-            onClick = onChangeStatusClick,
-            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Label, contentDescription = null, modifier = Modifier.size(16.dp)) },
-            label = { Text(if (status == AccountStatus.NONE) "Set Status" else status.label) },
-            modifier = Modifier.testTag("detail_status_chip")
-        )
-        if (parentSummary != null) {
-            AssistChip(
-                onClick = onParentClick,
-                leadingIcon = { Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                label = { Text("In: ${parentSummary.title}") },
-                modifier = Modifier.testTag("detail_parent_chip")
-            )
-            AssistChip(
-                onClick = onLinkToParentClick,
-                label = { Text("Change Link") },
-                modifier = Modifier.testTag("detail_change_parent_chip")
-            )
-        } else if (showParentAction) {
-            AssistChip(
-                onClick = onLinkToParentClick,
-                leadingIcon = { Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                label = { Text("Link to Account") },
-                modifier = Modifier.testTag("detail_link_parent_chip")
-            )
-        }
     }
 }
 

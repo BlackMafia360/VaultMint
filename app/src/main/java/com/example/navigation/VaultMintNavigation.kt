@@ -1,8 +1,12 @@
 package com.example.navigation
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
@@ -10,10 +14,14 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -21,12 +29,15 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,6 +45,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -70,6 +82,7 @@ import com.example.features.settings.SettingsScreen
 import com.example.features.vault.CookieParserHelper
 import com.example.features.vault.QuickCopyTarget
 import com.example.features.vault.TrashScreen
+import com.example.features.vault.VaultFolderPath
 import com.example.features.vault.VaultItemDetailScreen
 import com.example.features.vault.VaultItemEditorScreen
 import com.example.features.vault.VaultListScreen
@@ -208,8 +221,151 @@ private fun UnlockedVaultShell(
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val navController = rememberNavController()
     var pendingQuickCopyAction by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     var quickCopyAuthError by remember { mutableStateOf<String?>(null) }
+    var fabAddChoiceFolder by remember { mutableStateOf<String?>(null) }
+    var fabCreateEmailInFolder by remember { mutableStateOf<String?>(null) }
+    var fabNewEmailInput by remember { mutableStateOf("") }
+
+    fabAddChoiceFolder?.let { parentFolder ->
+        val folderTitle = VaultFolderPath.displayName(parentFolder)
+        AlertDialog(
+            onDismissRequest = { fabAddChoiceFolder = null },
+            icon = { Icon(Icons.Outlined.Add, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Add in $folderTitle") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        onClick = {
+                            fabAddChoiceFolder = null
+                            fabNewEmailInput = ""
+                            fabCreateEmailInFolder = parentFolder
+                        },
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("fab_choice_new_email_folder")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.CreateNewFolder,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Column {
+                                Text(
+                                    "New Email Folder",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    "Keep one account's password, 2FA & recovery together",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            fabAddChoiceFolder = null
+                            val defaultCat = viewModel.defaultAddCategory()
+                            navController.navigate(
+                                ItemEditorRoute(
+                                    initialCategoryName = defaultCat.name,
+                                    initialFolderName = parentFolder
+                                )
+                            )
+                        },
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("fab_choice_new_item")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Outlined.Key, contentDescription = null)
+                            Column {
+                                Text(
+                                    "New Password / 2FA / Recovery",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    "Add an entry directly in $folderTitle",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { fabAddChoiceFolder = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    fabCreateEmailInFolder?.let { parentFolder ->
+        val folderTitle = VaultFolderPath.displayName(parentFolder)
+        AlertDialog(
+            onDismissRequest = { fabCreateEmailInFolder = null },
+            icon = { Icon(Icons.Outlined.CreateNewFolder, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Add Email in $folderTitle") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Example: me@gmail.com — opens immediately so you can add Password, 2FA, and Recovery codes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = fabNewEmailInput,
+                        onValueChange = { fabNewEmailInput = it },
+                        label = { Text("Email address") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("fab_new_email_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = fabNewEmailInput.trim()
+                        if (trimmed.isNotEmpty()) {
+                            val fullPath = VaultFolderPath.join(parentFolder, trimmed)
+                            viewModel.createVaultFolder(fullPath)
+                            viewModel.setSelectedFolder(fullPath)
+                        }
+                        fabCreateEmailInFolder = null
+                        fabNewEmailInput = ""
+                    },
+                    enabled = fabNewEmailInput.isNotBlank(),
+                    modifier = Modifier.testTag("fab_new_email_confirm")
+                ) {
+                    Text("Create")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { fabCreateEmailInFolder = null }) { Text("Cancel") }
+            }
+        )
+    }
 
     pendingQuickCopyAction?.let { (label, onAuthorized) ->
         MasterPasswordPromptDialog(
@@ -271,7 +427,6 @@ private fun UnlockedVaultShell(
         }
     }
 
-    val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
     val snackbarHostState = remember { SnackbarHostState() }
@@ -340,12 +495,16 @@ private fun UnlockedVaultShell(
                             } else {
                                 ""
                             }
-                            navController.navigate(
-                                ItemEditorRoute(
-                                    initialCategoryName = defaultCat.name,
-                                    initialFolderName = activeFolder
+                            if (activeFolder.isNotBlank() && VaultFolderPath.segments(activeFolder).size == 1) {
+                                fabAddChoiceFolder = activeFolder
+                            } else {
+                                navController.navigate(
+                                    ItemEditorRoute(
+                                        initialCategoryName = defaultCat.name,
+                                        initialFolderName = activeFolder
+                                    )
                                 )
-                            )
+                            }
                         },
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary,

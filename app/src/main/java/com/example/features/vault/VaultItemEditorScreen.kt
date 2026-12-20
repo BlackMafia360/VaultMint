@@ -110,7 +110,6 @@ fun VaultItemEditorScreen(
     var folderName by remember(initialFolderName) { mutableStateOf(VaultFolderPath.normalize(initialFolderName)) }
     var accountStatus by remember { mutableStateOf(AccountStatus.NONE) }
     var linkedParentId by remember { mutableStateOf<String?>(null) }
-    var showPickParentDialog by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isLoaded by remember(existingItemId, duplicateFromItemId) { mutableStateOf(sourceLoadId == null) }
     var isAuthorizedToView by remember(existingItemId, duplicateFromItemId, preAuthenticated) {
@@ -119,6 +118,13 @@ fun VaultItemEditorScreen(
     var showEditAuthPrompt by remember { mutableStateOf(false) }
     var editAuthError by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
+
+    val folderSegs = remember(initialFolderName) { VaultFolderPath.segments(initialFolderName) }
+    val prefillRootName = remember(folderSegs) { folderSegs.firstOrNull().orEmpty() }
+    val prefillEmailLeaf = remember(folderSegs) {
+        folderSegs.lastOrNull()?.takeIf { folderSegs.size >= 2 && it.contains('@') }.orEmpty()
+    }
+    val prefillNormalizedFolder = remember(initialFolderName) { VaultFolderPath.normalize(initialFolderName) }
 
     // Shared form fields
     var f1 by remember { mutableStateOf("") } // title / service / network / issuer / cardName / walletName / productName
@@ -159,6 +165,45 @@ fun VaultItemEditorScreen(
             keyboardType = KeyboardType.Password,
             autoCorrectEnabled = false
         )
+    }
+
+    fun applyPrefillsForNewCategory(cat: VaultCategory) {
+        when (cat) {
+            VaultCategory.PASSWORD -> {
+                if (prefillRootName.isNotBlank()) f1 = prefillRootName
+                if (prefillEmailLeaf.isNotBlank()) f3 = prefillEmailLeaf
+            }
+            VaultCategory.AUTHENTICATOR -> {
+                if (prefillRootName.isNotBlank()) f1 = prefillRootName
+                if (prefillEmailLeaf.isNotBlank()) f2 = prefillEmailLeaf
+                f7 = prefillNormalizedFolder
+            }
+            VaultCategory.RECOVERY_CODES -> {
+                if (prefillRootName.isNotBlank()) f1 = prefillRootName
+                if (prefillEmailLeaf.isNotBlank()) f6 = prefillEmailLeaf
+            }
+            VaultCategory.COOKIE -> {
+                if (prefillRootName.isNotBlank()) f1 = prefillRootName
+                if (prefillEmailLeaf.isNotBlank()) f2 = prefillEmailLeaf
+                f5 = "JSON / Netscape"
+            }
+            VaultCategory.API_KEY -> {
+                if (prefillRootName.isNotBlank()) f1 = prefillRootName
+                f7 = "Development"
+            }
+            VaultCategory.WIFI -> {
+                f2 = "WPA2/WPA3"
+            }
+            VaultCategory.SOFTWARE_LICENSE -> {
+                if (prefillRootName.isNotBlank()) f1 = prefillRootName
+                if (prefillEmailLeaf.isNotBlank()) f4 = prefillEmailLeaf
+            }
+            VaultCategory.PERSONAL_INFO -> {
+                if (prefillRootName.isNotBlank()) f1 = prefillRootName
+                if (prefillEmailLeaf.isNotBlank()) f3 = prefillEmailLeaf
+            }
+            else -> Unit
+        }
     }
 
     fun triggerEditReauth() {
@@ -309,14 +354,8 @@ fun VaultItemEditorScreen(
                 errorMessage = "Could not load item. Try unlocking the vault again."
             }
             isLoaded = true
-        } else if (initialCategory == VaultCategory.WIFI) {
-            f2 = "WPA2/WPA3"
-        } else if (initialCategory == VaultCategory.API_KEY) {
-            f7 = "Development"
-        } else if (initialCategory == VaultCategory.AUTHENTICATOR) {
-            f7 = VaultFolderPath.normalize(initialFolderName)
-        } else if (initialCategory == VaultCategory.COOKIE) {
-            f5 = "JSON / Netscape"
+        } else {
+            applyPrefillsForNewCategory(initialCategory)
         }
     }
 
@@ -477,6 +516,7 @@ fun VaultItemEditorScreen(
                                     VaultCategory.AUTHENTICATOR, VaultCategory.BANK_CARD -> ""
                                     else -> "General"
                                 }
+                                applyPrefillsForNewCategory(cat)
                             },
                             label = { Text(cat.shortLabel) },
                             leadingIcon = {
@@ -1054,58 +1094,21 @@ fun VaultItemEditorScreen(
                 }
             }
 
-            // Unified Organization Section (Folder, Status, Linked Parent Account)
-            val parentPickerCandidates = remember(allParentCandidates, existingItemId) {
-                allParentCandidates.filter { it.id != existingItemId }
-            }
-            if (showPickParentDialog) {
-                val editorMatchHints = remember(category, f1, f2, f3, f4, folderName, existingPasskeyPayload) {
-                    buildList {
-                        add(f1)
-                        when (category) {
-                            VaultCategory.AUTHENTICATOR, VaultCategory.COOKIE -> add(f2)
-                            VaultCategory.SOFTWARE_LICENSE -> add(f4)
-                            VaultCategory.PERSONAL_INFO -> add(f3)
-                            VaultCategory.PASSKEY -> add(existingPasskeyPayload?.userName.orEmpty())
-                            else -> Unit
-                        }
-                        if (folderName.isNotBlank()) add(folderName)
-                    }.filter { it.isNotBlank() }
-                }
-                PickParentAccountDialog(
-                    title = "Link to Parent Account",
-                    parentCandidates = parentPickerCandidates,
-                    currentParentId = linkedParentId,
-                    matchHints = editorMatchHints,
-                    onDismiss = { showPickParentDialog = false },
-                    onSelectParent = { pickedId, syncFolder ->
-                        showPickParentDialog = false
-                        linkedParentId = pickedId
-                        if (syncFolder && !pickedId.isNullOrBlank()) {
-                            val parentFolder = parentPickerCandidates.firstOrNull { it.id == pickedId }?.folderName.orEmpty()
-                            if (parentFolder.isNotBlank()) {
-                                folderName = parentFolder
-                                if (category == VaultCategory.AUTHENTICATOR) f7 = parentFolder
-                            }
-                        }
-                    }
-                )
-            }
-            Surface(
-                shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+            if (category != VaultCategory.AUTHENTICATOR) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Organization", style = MaterialTheme.typography.titleSmall)
-                    if (category != VaultCategory.AUTHENTICATOR) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("Folder", style = MaterialTheme.typography.titleSmall)
                         OutlinedTextField(
                             value = folderName,
                             onValueChange = { onUserActivity(); folderName = it },
-                            label = { Text("Folder (optional, e.g., Proton Mail, Micro-Jobs)") },
+                            label = { Text("Folder (optional, e.g., GitHub/me@gmail.com)") },
                             leadingIcon = { Icon(Icons.Outlined.Folder, contentDescription = null) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth().testTag("editor_folder_input")
@@ -1123,39 +1126,6 @@ fun VaultItemEditorScreen(
                                     )
                                 }
                             }
-                        }
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(Icons.AutoMirrored.Outlined.Label, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("Account Status", style = MaterialTheme.typography.labelLarge)
-                    }
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(AccountStatus.entries) { status ->
-                            FilterChip(
-                                selected = accountStatus == status,
-                                onClick = {
-                                    onUserActivity()
-                                    accountStatus = status
-                                },
-                                label = { Text(if (status == AccountStatus.NONE) "None" else status.label) }
-                            )
-                        }
-                    }
-                    if (category != VaultCategory.PASSWORD && parentPickerCandidates.isNotEmpty()) {
-                        val linkedParent = parentPickerCandidates.firstOrNull { it.id == linkedParentId }
-                        FilledTonalButton(
-                            onClick = { showPickParentDialog = true },
-                            modifier = Modifier.fillMaxWidth().testTag("editor_link_parent_button")
-                        ) {
-                            Icon(Icons.Outlined.Link, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                if (linkedParent != null) "Linked to: ${linkedParent.title}"
-                                else "Link to an Account (Optional)"
-                            )
                         }
                     }
                 }

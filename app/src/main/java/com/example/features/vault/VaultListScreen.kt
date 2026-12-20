@@ -27,7 +27,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
-import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -43,12 +42,10 @@ import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.HealthAndSafety
 import androidx.compose.material.icons.outlined.Key
-import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StarOutline
-import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -156,8 +153,6 @@ fun VaultListScreen(
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var showBatchFolderDialog by remember { mutableStateOf(false) }
-    var showBatchStatusDialog by remember { mutableStateOf(false) }
-    var showBatchLinkDialog by remember { mutableStateOf(false) }
     var pullTargetFolder by remember { mutableStateOf<String?>(null) }
     var createFolderParent by remember { mutableStateOf<String?>(null) }
     var folderActionTarget by remember { mutableStateOf<String?>(null) }
@@ -166,17 +161,14 @@ fun VaultListScreen(
     val authById = remember(authenticatorAccounts) {
         authenticatorAccounts.associateBy { it.id }
     }
-    val allItemsById = remember(allItems) { allItems.associateBy { it.id } }
     val validIds = remember(items) { items.map { it.id }.toSet() }
     val activeSelection = remember(selectedIds, validIds) { selectedIds.intersect(validIds) }
     val inSelectionMode = selectionModeActive || activeSelection.isNotEmpty()
 
-    val activeFilterCount = remember(selectedCategory, selectedStatus, favoritesOnly, linkedOnly) {
+    val activeFilterCount = remember(selectedCategory, favoritesOnly) {
         var count = 0
         if (selectedCategory != null) count++
-        if (selectedStatus != null) count++
         if (favoritesOnly) count++
-        if (linkedOnly) count++
         count
     }
 
@@ -227,11 +219,6 @@ fun VaultListScreen(
         }
     }
 
-    val parentCandidatesForLink = remember(allItems, activeSelection) {
-        allItems.filter { it.category == VaultCategory.PASSWORD && !activeSelection.contains(it.id) }
-            .ifEmpty { allItems.filter { !activeSelection.contains(it.id) } }
-    }
-
     // Back button exits selection mode first, otherwise steps cleanly up the folder tree
     BackHandler(enabled = inSelectionMode || selectedFolder != null) {
         when {
@@ -267,6 +254,9 @@ fun VaultListScreen(
             onCreate = { name ->
                 val fullPath = VaultFolderPath.join(parentForCreate, name)
                 onCreateFolder(fullPath)
+                if (parentForCreate != null && fullPath.isNotBlank()) {
+                    onSelectFolder(fullPath)
+                }
                 showQuickCreateFolderDialog = false
                 createFolderParent = null
             }
@@ -304,6 +294,7 @@ fun VaultListScreen(
     folderActionTarget?.let { targetPath ->
         val label = VaultFolderPath.displayName(targetPath)
         val count = VaultFolderPath.countItemsRecursive(targetPath, allItems)
+        val canAddEmailInside = VaultFolderPath.segments(targetPath).size == 1
         AlertDialog(
             onDismissRequest = { folderActionTarget = null },
             icon = { Icon(Icons.Outlined.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
@@ -334,7 +325,7 @@ fun VaultListScreen(
                         ) {
                             Icon(Icons.AutoMirrored.Outlined.PlaylistAdd, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
                             Text(
-                                "Add Existing Items Here",
+                                "Move Items Here",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
@@ -360,25 +351,27 @@ fun VaultListScreen(
                             Text("Open Folder", style = MaterialTheme.typography.bodyMedium)
                         }
                     }
-                    Surface(
-                        onClick = {
-                            folderActionTarget = null
-                            createFolderParent = targetPath
-                            showQuickCreateFolderDialog = true
-                        },
-                        shape = MaterialTheme.shapes.small,
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    if (canAddEmailInside) {
+                        Surface(
+                            onClick = {
+                                folderActionTarget = null
+                                createFolderParent = targetPath
+                                showQuickCreateFolderDialog = true
+                            },
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                         ) {
-                            Icon(Icons.Outlined.CreateNewFolder, contentDescription = null)
-                            Text("New Subfolder Inside", style = MaterialTheme.typography.bodyMedium)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Outlined.CreateNewFolder, contentDescription = null)
+                                Text("Add Email Inside", style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
                     }
                     Surface(
@@ -437,49 +430,6 @@ fun VaultListScreen(
                 selectionModeActive = false
                 selectedIds = emptySet()
                 onMoveItemsToFolder(idsSnapshot, targetFolder)
-            }
-        )
-    }
-
-    if (showBatchStatusDialog && activeSelection.isNotEmpty()) {
-        SetStatusDialog(
-            title = "Set Status (${activeSelection.size} selected)",
-            onDismiss = { showBatchStatusDialog = false },
-            onSelectStatus = { status ->
-                val idsSnapshot = activeSelection.toSet()
-                showBatchStatusDialog = false
-                selectionModeActive = false
-                selectedIds = emptySet()
-                onSetItemsStatus(idsSnapshot, status)
-            }
-        )
-    }
-
-    if (showBatchLinkDialog && activeSelection.isNotEmpty()) {
-        val batchMatchHints = remember(allItems, activeSelection) {
-            allItems
-                .filter { activeSelection.contains(it.id) }
-                .flatMap { item ->
-                    listOf(
-                        item.title,
-                        item.subtitle,
-                        item.folderName
-                    )
-                }
-                .filter { it.isNotBlank() }
-        }
-        PickParentAccountDialog(
-            title = "Link ${activeSelection.size} ${if (activeSelection.size == 1) "Item" else "Items"} to Account",
-            parentCandidates = parentCandidatesForLink,
-            currentParentId = null,
-            matchHints = batchMatchHints,
-            onDismiss = { showBatchLinkDialog = false },
-            onSelectParent = { parentId, syncFolder ->
-                val idsSnapshot = activeSelection.toSet()
-                showBatchLinkDialog = false
-                selectionModeActive = false
-                selectedIds = emptySet()
-                onLinkItemsToParent(idsSnapshot, parentId, syncFolder)
             }
         )
     }
@@ -574,53 +524,27 @@ fun VaultListScreen(
                             Text(if (allSelected) "None" else "All")
                         }
                     }
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        item {
-                            TextButton(
-                                onClick = { showBatchFolderDialog = true },
-                                enabled = activeSelection.isNotEmpty(),
-                                modifier = Modifier.testTag("vault_move_selected_folder_button")
-                            ) {
-                                Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Move")
-                            }
+                        TextButton(
+                            onClick = { showBatchFolderDialog = true },
+                            enabled = activeSelection.isNotEmpty(),
+                            modifier = Modifier.testTag("vault_move_selected_folder_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Move")
                         }
-                        item {
-                            TextButton(
-                                onClick = { showBatchStatusDialog = true },
-                                enabled = activeSelection.isNotEmpty(),
-                                modifier = Modifier.testTag("vault_status_selected_button")
-                            ) {
-                                Icon(Icons.AutoMirrored.Outlined.Label, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Status")
-                            }
-                        }
-                        item {
-                            TextButton(
-                                onClick = { showBatchLinkDialog = true },
-                                enabled = activeSelection.isNotEmpty(),
-                                modifier = Modifier.testTag("vault_link_selected_button")
-                            ) {
-                                Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Link")
-                            }
-                        }
-                        item {
-                            TextButton(
-                                onClick = { showBatchDeleteConfirm = true },
-                                enabled = activeSelection.isNotEmpty(),
-                                modifier = Modifier.testTag("vault_delete_selected_button")
-                            ) {
-                                Icon(Icons.Outlined.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Trash", color = MaterialTheme.colorScheme.error)
-                            }
+                        TextButton(
+                            onClick = { showBatchDeleteConfirm = true },
+                            enabled = activeSelection.isNotEmpty(),
+                            modifier = Modifier.testTag("vault_delete_selected_button")
+                        ) {
+                            Icon(Icons.Outlined.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Delete", color = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
@@ -744,22 +668,24 @@ fun VaultListScreen(
                         onDismissRequest = { showFolderHeaderMenu = false }
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Add Existing Items") },
+                            text = { Text("Move Items Here") },
                             leadingIcon = { Icon(Icons.AutoMirrored.Outlined.PlaylistAdd, contentDescription = null) },
                             onClick = {
                                 showFolderHeaderMenu = false
                                 pullTargetFolder = activeRealFolder
                             }
                         )
-                        DropdownMenuItem(
-                            text = { Text("New Subfolder Here") },
-                            leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, contentDescription = null) },
-                            onClick = {
-                                showFolderHeaderMenu = false
-                                createFolderParent = activeRealFolder
-                                showQuickCreateFolderDialog = true
-                            }
-                        )
+                        if (parentFolderOfCurrent == null) {
+                            DropdownMenuItem(
+                                text = { Text("Add Email Folder") },
+                                leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, contentDescription = null) },
+                                onClick = {
+                                    showFolderHeaderMenu = false
+                                    createFolderParent = activeRealFolder
+                                    showQuickCreateFolderDialog = true
+                                }
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("Rename Folder") },
                             onClick = {
@@ -870,27 +796,29 @@ fun VaultListScreen(
             } else if (activeRealFolder != null && !inSelectionMode) {
                 // Quick actions chip bar inside a folder
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (parentFolderOfCurrent == null) {
+                        item {
+                            AssistChip(
+                                onClick = {
+                                    createFolderParent = activeRealFolder
+                                    showQuickCreateFolderDialog = true
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                label = { Text("+ Email") },
+                                modifier = Modifier.testTag("vault_new_subfolder_button")
+                            )
+                        }
+                    }
                     item {
                         AssistChip(
                             onClick = { pullTargetFolder = activeRealFolder },
                             leadingIcon = {
                                 Icon(Icons.AutoMirrored.Outlined.PlaylistAdd, contentDescription = null, modifier = Modifier.size(16.dp))
                             },
-                            label = { Text("Add Existing") },
+                            label = { Text("Move Here") },
                             modifier = Modifier.testTag("vault_add_existing_to_folder_button")
-                        )
-                    }
-                    item {
-                        AssistChip(
-                            onClick = {
-                                createFolderParent = activeRealFolder
-                                showQuickCreateFolderDialog = true
-                            },
-                            leadingIcon = {
-                                Icon(Icons.Outlined.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            label = { Text("New Subfolder") },
-                            modifier = Modifier.testTag("vault_new_subfolder_button")
                         )
                     }
                 }
@@ -911,7 +839,7 @@ fun VaultListScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Filter by type & status", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Filter by type", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             if (activeFilterCount > 0) {
                                 TextButton(onClick = {
                                     onSelectCategory(null)
@@ -939,28 +867,6 @@ fun VaultListScreen(
                                     modifier = Modifier.testTag("filter_favorites")
                                 )
                             }
-                            item {
-                                FilterChip(
-                                    selected = linkedOnly,
-                                    onClick = { onToggleLinkedOnly(!linkedOnly) },
-                                    label = { Text("Linked") },
-                                    leadingIcon = {
-                                        Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    },
-                                    modifier = Modifier.testTag("filter_linked")
-                                )
-                            }
-                            items(AccountStatus.selectable) { status ->
-                                FilterChip(
-                                    selected = selectedStatus == status,
-                                    onClick = { onSelectStatus(if (selectedStatus == status) null else status) },
-                                    label = { Text(status.label) },
-                                    modifier = Modifier.testTag("filter_status_${status.key.lowercase()}")
-                                )
-                            }
-                        }
-                        HorizontalDivider()
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(VaultCategory.entries) { category ->
                                 FilterChip(
                                     selected = selectedCategory == category,
@@ -1038,7 +944,10 @@ fun VaultListScreen(
                 Text(
                     text = when {
                         hasFilters -> "Try clearing your search or filters."
-                        activeRealFolder != null -> "Add existing passwords, 2FA codes, or recovery codes here from anywhere in your vault, or tap + below to create a new one."
+                        activeRealFolder != null && parentFolderOfCurrent == null ->
+                            "Tap + below to add an email account, or move existing items into this folder."
+                        activeRealFolder != null ->
+                            "Tap + below to add a Password, 2FA, or Recovery code for this email, or move existing items here."
                         else -> "Tap the + button below to store logins, 2FA secrets, recovery codes, cookies, notes, and more."
                     },
                     style = MaterialTheme.typography.bodySmall,
@@ -1061,7 +970,7 @@ fun VaultListScreen(
                     ) {
                         Icon(Icons.AutoMirrored.Outlined.PlaylistAdd, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text("Add Existing Items")
+                        Text("Move Items Here")
                     }
                 }
             }
@@ -1078,7 +987,7 @@ fun VaultListScreen(
                             text = if (activeRealFolder == null) {
                                 "Folders (${immediateSubfolders.size})"
                             } else {
-                                "Accounts in ${VaultFolderPath.displayName(activeRealFolder)} (${immediateSubfolders.size})"
+                                "Emails in ${VaultFolderPath.displayName(activeRealFolder)} (${immediateSubfolders.size})"
                             },
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1132,9 +1041,6 @@ fun VaultListScreen(
 
                     items(directItemsHere, key = { it.id }) { item ->
                         val isSelected = activeSelection.contains(item.id)
-                        val linkedCats = linkedCategoriesByParentId[item.id].orEmpty()
-                        val parentTitle = item.linkedParentId?.let { allItemsById[it]?.title }
-                        val status = AccountStatus.fromKey(item.accountStatus)
                         val authInfo = if (item.category == VaultCategory.AUTHENTICATOR) authById[item.id] else null
 
                         Surface(
@@ -1191,19 +1097,12 @@ fun VaultListScreen(
                                         modifier = Modifier.weight(1f),
                                         verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Text(
-                                                text = item.title,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false)
-                                            )
-                                            AccountStatusPill(status = status)
-                                        }
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                         Text(
                                             text = item.subtitle.ifBlank { item.category.displayName },
                                             style = MaterialTheme.typography.bodySmall,
@@ -1292,15 +1191,14 @@ fun VaultListScreen(
                                     }
                                 }
 
-                                val showMetaRow = (item.folderName.isNotBlank() && isSearchingOrFiltering) ||
-                                    (item.folderName.isNotBlank() && activeRealFolder == null && showAllItemsAtRoot) ||
-                                    linkedCats.isNotEmpty() ||
-                                    parentTitle != null ||
+                                val showFolderBadge = item.folderName.isNotBlank() &&
+                                    (isSearchingOrFiltering || (activeRealFolder == null && showAllItemsAtRoot))
+                                val showMetaRow = showFolderBadge ||
+                                    selectedCategory == null ||
                                     (!inSelectionMode && (
                                         item.category == VaultCategory.PASSWORD ||
                                             item.category == VaultCategory.COOKIE
-                                        )) ||
-                                    authInfo == null
+                                        ))
                                 if (showMetaRow) {
                                     Row(
                                         modifier = Modifier
@@ -1314,28 +1212,14 @@ fun VaultListScreen(
                                             verticalArrangement = Arrangement.spacedBy(4.dp),
                                             modifier = Modifier.weight(1f)
                                         ) {
-                                            if (item.folderName.isNotBlank() && (isSearchingOrFiltering || (activeRealFolder == null && showAllItemsAtRoot))) {
+                                            if (showFolderBadge) {
                                                 CompactMetaBadge(
                                                     label = VaultFolderPath.displayBreadcrumb(item.folderName),
                                                     containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
                                                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                                                 )
                                             }
-                                            if (parentTitle != null) {
-                                                CompactMetaBadge(
-                                                    label = "↗ $parentTitle",
-                                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
-                                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-                                                )
-                                            }
-                                            linkedCats.take(3).forEach { cat ->
-                                                CompactMetaBadge(
-                                                    label = cat.shortBadgeLabel(),
-                                                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                                )
-                                            }
-                                            if (linkedCats.isEmpty() && parentTitle == null && selectedCategory == null) {
+                                            if (selectedCategory == null) {
                                                 CompactMetaBadge(label = item.category.shortBadgeLabel())
                                             }
                                         }
@@ -1366,19 +1250,6 @@ fun VaultListScreen(
                                                                 modifier = Modifier.size(18.dp),
                                                                 tint = MaterialTheme.colorScheme.primary
                                                             )
-                                                        }
-                                                        if (linkedCats.contains(VaultCategory.AUTHENTICATOR)) {
-                                                            IconButton(
-                                                                onClick = { onQuickCopyItem(item, QuickCopyTarget.LINKED_2FA) },
-                                                                modifier = Modifier.minimumInteractiveComponentSize()
-                                                            ) {
-                                                                Icon(
-                                                                    Icons.Outlined.VerifiedUser,
-                                                                    contentDescription = "Copy linked 2FA code",
-                                                                    modifier = Modifier.size(18.dp),
-                                                                    tint = MaterialTheme.colorScheme.secondary
-                                                                )
-                                                            }
                                                         }
                                                     }
                                                     VaultCategory.COOKIE -> {
@@ -1429,16 +1300,16 @@ private fun QuickCreateFolderDialog(
         title = {
             Text(
                 if (parentFolder == null) "Create Folder"
-                else "New Subfolder in ${VaultFolderPath.displayName(parentFolder)}"
+                else "Add Email in ${VaultFolderPath.displayName(parentFolder)}"
             )
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     if (parentFolder == null) {
-                        "Example: GitHub, Proton Mail, ChatGPT, or Micro-Jobs."
+                        "Example: GitHub, ChatGPT, or Proton Mail."
                     } else {
-                        "Example: test1@gmail.com or Main Account — all passwords, 2FA, and recovery codes for this account can live inside."
+                        "Example: me@gmail.com — store this account's Password, 2FA, and Recovery codes inside."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1446,7 +1317,7 @@ private fun QuickCreateFolderDialog(
                 OutlinedTextField(
                     value = input,
                     onValueChange = { input = it },
-                    label = { Text(if (parentFolder == null) "Folder name" else "Account email or name") },
+                    label = { Text(if (parentFolder == null) "Folder name" else "Email address") },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
